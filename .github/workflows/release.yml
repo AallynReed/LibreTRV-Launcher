@@ -1,5 +1,6 @@
 # Pushing a version's tag builds the launcher and publishes it. The repository variable
-# LIBRETRV_SERVER is the server it opens with; without it, the launcher asks for one.
+# LIBRETRV_SERVER is the server it opens with; without it, the launcher asks for one. The variable
+# LIBRETRV_UPDATE_KEY is the public key of its updates; without it, the launcher takes none.
 name: Release
 
 on:
@@ -38,6 +39,7 @@ jobs:
       - name: Build
         env:
           LIBRETRV_SERVER: ${{ vars.LIBRETRV_SERVER }}
+          LIBRETRV_UPDATE_KEY: ${{ vars.LIBRETRV_UPDATE_KEY }}
           RUSTFLAGS: -C target-feature=+crt-static --remap-path-prefix=${{ github.workspace }}=.
         run: cargo build --release --locked
 

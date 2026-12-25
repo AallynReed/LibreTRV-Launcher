@@ -8,10 +8,11 @@ It is an alpha version. Not affiliated with or endorsed by Gamigo or Trion World
 
 Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/LibreTRV-Launcher/releases) and run it. Press Install, sign in with your server account and press Play.
 
-- The game goes to a folder of its own, `%LOCALAPPDATA%\LibreTRV\Game`, or the one you choose in Settings. The launcher refuses the folders of Glyph and Steam, so it never touches an official install.
+- The game goes to a folder of its own, `%LOCALAPPDATA%\LibreTRV\Game`, or the one you choose in Settings. The launcher refuses the folders of Glyph and Steam, and any other that has a game it did not put there, so it never touches an official install.
 - Each file is checked against the server's list before it is used. "Check every file" in Settings repairs a damaged install.
 - The first start puts the launcher in `%LOCALAPPDATA%\LibreTRV`, with shortcuts on the desktop and in the Start menu. It needs no admin rights. To remove it, delete that folder and the shortcuts.
-- It keeps itself up to date from the server that it opens, at each start.
+- It keeps itself up to date from the server that it opens, at each start, and takes only updates signed with the key it was built with.
+- An installed game can be played while the host of its files is down.
 - The Mods tab lists the mods in the game folder, turns them on and off, updates and removes them, and installs more, modpacks included, from the Mods hub and Trovesaurus. It uses the library of [Better Trove Tools](https://github.com/AallynReed/BetterTroveTools).
 - It keeps several accounts, each with its own Play button, and several can be in the game at once.
 - It asks for the code of an account with two-factor sign-in.
@@ -39,7 +40,7 @@ Every address has to be `https://`, except on your own PC.
 | `POST <login>/launcher/resume` | A new ticket for that token |
 | `POST <login>/launcher/signout` | Forgets the token |
 | `GET <files>/builds/<build>.json` | The build's files: path, size and SHA-256 |
-| `GET <files>/builds/launcher.json` | Optional: the newest launcher as a list of one file, its version as the build |
+| `GET <files>/builds/launcher.json` | Optional: the newest launcher as a list of one file, its version as the build, with a `signature` |
 | `GET <files>/objects/<first 2 digits>/<SHA-256>` | One file; it takes ranges, so a stopped download goes on where it was |
 
 LibreTRV's `trvd` answers the first four, and its `trv-cdn` makes the files of the last two.
@@ -51,6 +52,12 @@ cargo build --release
 ```
 
 Set `LIBRETRV_SERVER` first to build one that opens with your server. Pushing a tag named after the version in `src/main.rs` builds and publishes a release with the repository variable of the same name.
+
+`LIBRETRV_UPDATE_KEY` is the public key of its updates, a raw Ed25519 key as hex. Without it the launcher does not update itself. The `signature` in `builds/launcher.json` is the hex of the signature over this line, without a line end:
+
+```
+LibreTRV-Launcher <version> <size> <SHA-256>
+```
 
 ## Licence
 

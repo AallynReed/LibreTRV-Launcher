@@ -1,6 +1,6 @@
 [package]
 name = "libretrv-launcher"
-version = "2026.12.7-alpha"
+version = "2026.12.8-alpha"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/AallynReed/LibreTRV-Launcher"
@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 btt-core = { git = "https://github.com/AallynReed/BetterTroveTools", rev = "1191b829a", default-features = false, features = ["mod_manager"] }
+ed25519-dalek = { version = "3.0.0", default-features = false }
 iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "thread-pool", "crisp", "image-without-codecs", "advanced"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 junction = { version = "2.1.0", default-features = false }

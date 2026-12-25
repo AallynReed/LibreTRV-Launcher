@@ -73,13 +73,28 @@ pub fn list(agent: &Agent, base: &str, build: &str) -> Result<FileList, String> 
     checked(list, build)
 }
 
-/// The newest launcher that the server hands out and its version, none when it has no list of one.
-pub fn launcher(agent: &Agent, base: &str) -> Option<(String, FileEntry)> {
+/// The newest launcher that a server hands out.
+pub struct Newest {
+    pub version: String,
+    pub file: FileEntry,
+    /// The signature of the two (`crate::update`), as hex.
+    pub signature: String,
+}
+
+/// The newest launcher that the server hands out, none when it has no list of one.
+pub fn launcher(agent: &Agent, base: &str) -> Option<Newest> {
+    #[derive(Deserialize)]
+    struct Signed {
+        #[serde(flatten)]
+        list: FileList,
+        #[serde(default)]
+        signature: String,
+    }
     let bytes = server::get(agent, &format!("{base}/builds/launcher.json"), LIST_MAX).ok()?;
-    let list: FileList = serde_json::from_slice(&bytes).ok()?;
+    let Signed { list, signature } = serde_json::from_slice(&bytes).ok()?;
     let version = list.build.clone();
     let file = checked(list, &version).ok()?.files.pop()?;
-    Some((version, file))
+    Some(Newest { version, file, signature })
 }
 
 fn list_file(folder: &Path) -> PathBuf {
