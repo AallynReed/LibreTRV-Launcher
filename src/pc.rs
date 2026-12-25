@@ -8,7 +8,7 @@ use iced::{Point, Rectangle, Size};
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Runs `script` with `given` in its environment, and returns what it wrote.
 pub fn powershell(script: &str, given: &[(&str, &std::ffi::OsStr)]) -> Result<String, String> {

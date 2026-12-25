@@ -5,20 +5,34 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
-use crate::{VERSION, pc, settings, update};
+use crate::{VERSION, log, pc, settings, uninstall, update};
 
-const NAME: &str = "LibreTRV-Launcher.exe";
+pub const NAME: &str = "LibreTRV-Launcher.exe";
 
 /// The installed launcher's version, beside it.
-const VERSION_FILE: &str = "version.txt";
+pub const VERSION_FILE: &str = "version.txt";
 
-/// Makes the shortcuts to `TRV_EXE` on the desktop and in the Start menu.
-const SHORTCUTS: &str = "$shell = New-Object -ComObject WScript.Shell
-foreach ($place in 'Desktop', 'Programs') {
-  $link = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath($place)) 'LibreTRV Launcher.lnk'))
-  $link.TargetPath = $env:TRV_EXE
+/// The desktop and the Start menu, as Windows calls them.
+pub const PLACES: &str = "Desktop|Programs";
+
+/// Opens the shortcut to `TRV_EXE` in each of `TRV_PLACES`: names of Windows' folders, or paths.
+const EACH_SHORTCUT: &str = "$ErrorActionPreference = 'Stop'
+$shell = New-Object -ComObject WScript.Shell
+foreach ($place in ($env:TRV_PLACES -split '\\|' | Where-Object { $_ })) {
+  if (-not [IO.Path]::IsPathRooted($place)) { $place = [Environment]::GetFolderPath($place) }
+  $path = Join-Path $place 'LibreTRV Launcher.lnk'
+  $link = $shell.CreateShortcut($path)
+";
+
+const MAKE: &str = "  $link.TargetPath = $env:TRV_EXE
   $link.WorkingDirectory = Split-Path $env:TRV_EXE
   $link.Save()
+}";
+
+const REMOVE: &str =
+    "  if ((Test-Path -LiteralPath $path) -and $link.TargetPath -eq $env:TRV_EXE) {
+    Remove-Item -LiteralPath $path
+  }
 }";
 
 /// Goes on in the installed launcher, put there or renewed from this one. False when this one is
@@ -30,8 +44,12 @@ pub fn settle() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let own = settings::own_folder();
     let home = own.join(NAME);
-    if home.canonicalize().is_ok_and(|home| exe.canonicalize().is_ok_and(|exe| exe == home)) {
+    if is_home() {
         let _ = fs::write(own.join(VERSION_FILE), VERSION);
+        if let Err(error) = uninstall::list(&home) {
+            let why = format!("The launcher is not among Windows' installed apps: {error}.");
+            log::Log::new(&own).error(&why, &[]);
+        }
         return false;
     }
     let installed = fs::read_to_string(own.join(VERSION_FILE)).unwrap_or_default();
@@ -39,7 +57,7 @@ pub fn settle() -> bool {
         if place(&exe, &home).is_err() {
             return false;
         }
-        shortcuts(&home);
+        shortcuts(&home, PLACES);
     }
     let server = exe.with_file_name(settings::SERVER_FILE);
     if server.is_file() && copy(&server, &own.join(settings::SERVER_FILE)).is_err() {
@@ -59,8 +77,26 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
     fs::write(to, fs::read(from)?)
 }
 
-fn shortcuts(home: &Path) {
-    let _ = pc::powershell(SHORTCUTS, &[("TRV_EXE", home.as_os_str())]);
+/// Whether this program is the installed one.
+pub fn is_home() -> bool {
+    let home = settings::own_folder().join(NAME).canonicalize();
+    let exe = std::env::current_exe().and_then(|exe| exe.canonicalize());
+    home.is_ok_and(|home| exe.is_ok_and(|exe| exe == home))
+}
+
+pub fn shortcuts(home: &Path, places: &str) {
+    let _ = each_shortcut(MAKE, home, places);
+}
+
+/// Removes the shortcuts to `home`, and no other of the same name.
+pub fn remove_shortcuts(home: &Path, places: &str) -> Result<(), String> {
+    each_shortcut(REMOVE, home, places)
+        .map_err(|why| format!("The shortcuts could not be removed: {why}"))
+}
+
+fn each_shortcut(job: &str, home: &Path, places: &str) -> Result<(), String> {
+    let given = [("TRV_EXE", home.as_os_str()), ("TRV_PLACES", places.as_ref())];
+    pc::powershell(&format!("{EACH_SHORTCUT}{job}"), &given).map(drop)
 }
 
 #[cfg(test)]

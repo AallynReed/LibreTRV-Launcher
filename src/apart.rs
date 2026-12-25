@@ -82,6 +82,21 @@ fn line_up(game: &Path, own: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Removes the accounts' folders in `game`, and nothing else that is beside them.
+pub fn remove_all(game: &Path) -> io::Result<()> {
+    let all = game.join(FOLDERS);
+    let Ok(inside) = fs::read_dir(&all) else { return Ok(()) };
+    for entry in inside {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == BARE || name.to_string_lossy().ends_with(" game") {
+            unlink(&entry.path())?;
+        }
+    }
+    let _ = fs::remove_dir(all);
+    Ok(())
+}
+
 /// Removes a link, never what it leads to.
 pub fn unlink(path: &Path) -> io::Result<()> {
     let Ok(about) = fs::symlink_metadata(path) else {
