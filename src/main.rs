@@ -5,6 +5,7 @@ mod account_view;
 mod apart;
 mod app;
 mod assign;
+mod discord;
 mod files;
 mod install;
 mod kept;

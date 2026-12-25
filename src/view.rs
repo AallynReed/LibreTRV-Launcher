@@ -460,6 +460,16 @@ fn settings(app: &Launcher) -> Part<'_> {
     let mut themes = vec![("Automatic", Pick::Automatic), ("None", Pick::Never)];
     themes.extend(seasons::ALL.iter().map(|season| (season.label, Pick::One(season))));
     parts = parts.push(choice("Theme", app.settings.theme, &themes, Message::Theme));
+    let discord = app.info.as_ref().filter(|info| info.discord_app.is_some()).map(|info| {
+        let tick = checkbox(app.settings.discord)
+            .label(format!("Show \"Playing on {}\" on Discord", look::short(&info.name, 40)))
+            .on_toggle(Message::Discord)
+            .size(18)
+            .text_size(15)
+            .style(look::check);
+        reach(tick, true)
+    });
+    parts = parts.push(discord);
     if let Some(server) = &app.server {
         parts = parts.push(column![caption("Server"), words(server.as_str(), 15.0, look::INK)]);
         if app.settings.server == app.server {

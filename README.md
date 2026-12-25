@@ -30,6 +30,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - Settings has dark and light colours, or those of Windows, and three text sizes. The window opens where it was and as large as it was.
 - Tab and Shift+Tab go through everything that can be pressed, and Enter or the space bar presses it.
 - Only one launcher runs at a time: starting it again shows the one that is open.
+- Settings can show "Playing on" and the server's name on Discord while a game runs. It is off until you turn it on, goes over Discord's own pipe on this PC, and is there only for a server with a `discord_app`.
 - "Copy details" in Settings copies the versions, the game folder, the number of mods and the last errors for a help request, without login names. The errors come from its log, `%LOCALAPPDATA%\LibreTRV\launcher.log`, which stays on your PC.
 - Your password is never saved. "Keep me signed in" keeps a token per account from the server in Windows' Credential Manager, and "Sign out" removes it.
 
@@ -57,6 +58,8 @@ Every address has to be `https://`, except on your own PC.
 | `GET <files>/objects/<first 2 digits>/<SHA-256>` | One file; it takes ranges, so a stopped download goes on where it was |
 
 LibreTRV's `trvd` answers the first five, and its `trv-cdn` makes the files of the last two.
+
+An optional `discord_app` in `launcher.json` is the id of a Discord application, as text: `"discord_app": "123456789012345678"`. Discord shows that application's name and picture beside the status.
 
 `launcher.json` can name mods that nobody may play with, at most 2000, in a file of up to 1 MiB:
 

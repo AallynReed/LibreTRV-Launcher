@@ -33,6 +33,8 @@ pub struct Settings {
     pub together: Vec<Account>,
     /// Whether the next sign-in is kept (`crate::kept`).
     pub keep: bool,
+    /// Whether Discord shows the server while a game runs (`crate::discord`).
+    pub discord: bool,
     /// The file was there and neither it nor the copy before it could be read.
     #[serde(skip)]
     pub damaged: bool,
@@ -113,6 +115,7 @@ impl Default for Settings {
             own_mods: Vec::new(),
             together: Vec::new(),
             keep: true,
+            discord: false,
             damaged: false,
         }
     }

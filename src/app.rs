@@ -17,6 +17,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::account;
 use crate::assign::{self, Assign, Whose};
+use crate::discord::{self, Discord};
 use crate::files::{self, FileList, Progress};
 use crate::log::{self, Log};
 use crate::mods::{self, Mods};
@@ -117,6 +118,7 @@ pub enum Message {
     /// Whether the account starts with the others that are picked.
     Together(String, bool),
     PlayTogether,
+    Discord(bool),
     Arrange,
     Arranged(Result<(), String>),
     Shots(shots::Message),
@@ -275,6 +277,7 @@ pub struct Launcher {
     /// Starts the game as soon as the sign-in is there.
     then_play: bool,
     pub games: Vec<Game>,
+    discord: Discord,
     /// The account whose game crashed last.
     pub crashed: Option<String>,
     /// The next start has no mods.
@@ -366,6 +369,7 @@ impl Launcher {
             resuming: None,
             adding: false,
             then_play: false,
+            discord: Discord::default(),
             games: play::running(&own),
             crashed: None,
             bare: false,
@@ -1179,6 +1183,7 @@ impl Launcher {
         let theme = self.info.as_ref().and_then(|info| info.theme.clone());
         let task = self.act(message);
         let task = Task::batch([task, self.play_next()]);
+        self.discord.show(self.status());
         let named = self.info.as_ref().and_then(|info| info.theme.clone());
         if named != theme {
             self.paint();
@@ -1193,6 +1198,14 @@ impl Launcher {
             self.log.error(why, &self.login_names());
         }
         task
+    }
+
+    /// What Discord is to show: nothing unless the player wants it and a game runs.
+    fn status(&self) -> Option<discord::Status> {
+        let info =
+            self.info.as_ref().filter(|_| self.settings.discord && !self.games.is_empty())?;
+        let app = info.discord_app.clone()?;
+        Some(discord::Status { app, server: info.name.clone() })
     }
 
     /// Every login name that the launcher knows, to keep them out of the log.
@@ -1279,6 +1292,10 @@ impl Launcher {
             Message::CodeTyped(typed) => self.code = typed,
             Message::MailAgain => return self.mail_again(),
             Message::SignIn => return self.sign_in(),
+            Message::Discord(on) => {
+                self.settings.discord = on;
+                self.save();
+            }
             Message::Keep(keep) => {
                 self.settings.keep = keep;
                 self.save();
@@ -2257,6 +2274,30 @@ pub mod tests {
         let _ = launcher.update(Message::PlayBare("bert".into()));
         assert!(!launcher.checking_mods);
         assert_eq!(launcher.games.len(), 2);
+    }
+
+    #[test]
+    fn discord_is_told_only_when_the_player_wants_it() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        let has = |launcher: &Launcher| {
+            let mut window = iced_test::simulator(view::view(launcher));
+            window.find("Show \"Playing on Example\" on Discord").is_ok()
+        };
+        launcher.settings_open = true;
+        assert!(!has(&launcher), "the server has no application");
+        launcher.info.as_mut().unwrap().discord_app = Some("123456789012345678".into());
+        assert!(has(&launcher) && !launcher.settings.discord);
+        launcher.games.push(Game::running("anna"));
+        let _ = launcher.update(Message::Shade(Shade::Dark));
+        assert_eq!(launcher.discord.now(), None);
+        press(&mut launcher, "Show \"Playing on Example\" on Discord", "discord-off");
+        assert_eq!(launcher.discord.now().map(|status| status.server.as_str()), Some("Example"));
+        assert!(Settings::load(own.path()).discord);
+        press(&mut launcher, "", "discord-on");
+        launcher.games.clear();
+        let _ = launcher.update(Message::Tick);
+        assert_eq!(launcher.discord.now(), None, "no game runs");
     }
 
     #[test]

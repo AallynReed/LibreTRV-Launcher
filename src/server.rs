@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use ureq::Agent;
 
+use crate::discord;
 use crate::rules::Rules;
 
 const INFO_MAX: u64 = 1024 * 1024;
@@ -46,9 +47,18 @@ pub struct ServerInfo {
     /// it the calendar says.
     #[serde(default)]
     pub theme: Option<String>,
+    /// The application id that Discord shows the server under. Without it there is no status.
+    #[serde(default, deserialize_with = "discord_app")]
+    pub discord_app: Option<String>,
     /// The mods that nobody may play with here.
     #[serde(default, skip_serializing)]
     pub banned_mods: Rules,
+}
+
+/// Anything that is no application id is as good as none.
+fn discord_app<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    let app = serde_json::Value::deserialize(from)?;
+    Ok(app.as_str().filter(|app| discord::is_app(app)).map(str::to_owned))
 }
 
 impl ServerInfo {
@@ -172,6 +182,7 @@ mod tests {
             sign_up: None,
             account: false,
             theme: None,
+            discord_app: None,
             banned_mods: Rules::default(),
         }
     }
@@ -216,6 +227,9 @@ mod tests {
         let some = read(r#","banned_mods":[7,{"name":"Hat","path":"ui/a"}]"#).banned_mods;
         assert_eq!((some.all.len(), some.ignored), (1, 1));
         assert_eq!(read(r#","banned_mods":"none""#).banned_mods.ignored, 1);
+        assert_eq!(read(r#","discord_app":12"#).discord_app, None);
+        let app = read(r#","discord_app":"123456789012345678""#).discord_app;
+        assert_eq!(app.as_deref(), Some("123456789012345678"));
     }
 
     #[test]
