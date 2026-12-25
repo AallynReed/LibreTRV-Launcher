@@ -174,11 +174,27 @@ fn sign_in(app: &Launcher) -> Part<'_> {
         .text_size(14)
         .style(look::check);
     let mut buttons = row![plain(label, press)].spacing(18).align_y(Alignment::Center);
-    if !app.accounts().is_empty() {
+    if !app.accounts().is_empty() || app.asks_code.is_some() {
         buttons = buttons.push(link("Back", Message::ShowAccounts));
     }
-    if let Some(page) = app.info.as_ref().and_then(|info| info.sign_up.clone()) {
+    if app.asks_code == Some(true) {
+        buttons = buttons.push(link("Send another code", Message::MailAgain));
+    }
+    let sign_up = app.info.as_ref().and_then(|info| info.sign_up.clone());
+    if let Some(page) = sign_up.filter(|_| app.asks_code.is_none()) {
         buttons = buttons.push(link("Create an account", Message::Open(page)));
+    }
+    if app.asks_code.is_some() {
+        let code = field("code", &app.code, Message::CodeTyped);
+        return column![
+            strong(app.name.trim(), 16.0),
+            words(app.code_ask.as_str(), 14.0, look::INK_2),
+            column![words("Code, or a recovery code", 13.0, look::INK_2), code].spacing(3),
+        ]
+        .push(trouble(app, Place::SignIn))
+        .push(buttons)
+        .spacing(10)
+        .into();
     }
     let name = field("name", &app.name, Message::NameTyped);
     let password = field("password", &app.password, Message::PasswordTyped);

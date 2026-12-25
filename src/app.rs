@@ -51,6 +51,8 @@ pub enum Message {
     LeaveServer,
     NameTyped(String),
     PasswordTyped(String),
+    CodeTyped(String),
+    MailAgain,
     Keep(bool),
     SignIn,
     Play(String),
@@ -130,6 +132,12 @@ pub struct Launcher {
     pub progress: Arc<Progress>,
     pub name: String,
     pub password: String,
+    /// The code typed after the password.
+    pub code: String,
+    /// The account asks for a code; whether it is mailed.
+    pub asks_code: Option<bool>,
+    /// What the server said when it asked.
+    pub code_ask: String,
     pub signing_in: bool,
     passing: Vec<Session>,
     /// The account whose kept sign-in is being used right now.
@@ -174,6 +182,9 @@ impl Launcher {
             progress: Arc::default(),
             name: settings.name.clone(),
             password: String::new(),
+            code: String::new(),
+            asks_code: None,
+            code_ask: String::new(),
             signing_in: false,
             passing: Vec::new(),
             resuming: None,
@@ -257,7 +268,8 @@ impl Launcher {
     }
 
     pub fn typed_both(&self) -> bool {
-        !self.name.trim().is_empty() && !self.password.is_empty()
+        let code = self.asks_code.is_none() || !self.code.trim().is_empty();
+        !self.name.trim().is_empty() && !self.password.is_empty() && code
     }
 
     fn fail(&mut self, place: Place, why: String) -> Task<Message> {
@@ -339,12 +351,17 @@ impl Launcher {
         if self.signing_in || !self.typed_both() {
             return Task::none();
         }
+        self.send_sign_in(info)
+    }
+
+    fn send_sign_in(&mut self, info: ServerInfo) -> Task<Message> {
         self.signing_in = true;
         self.trouble = None;
         let (name, mut password) = (self.name.trim().to_owned(), self.password.clone());
+        let code = std::mem::take(&mut self.code);
         let (agent, keep) = (self.agent.clone(), self.settings.keep);
         work(move || {
-            let answer = play::sign_in(&agent, &info, &name, &password, keep);
+            let answer = play::sign_in(&agent, &info, &name, &password, code.trim(), keep);
             password.zeroize();
             Message::SignedIn(answer.map(Box::new))
         })
@@ -377,6 +394,12 @@ impl Launcher {
             std::thread::spawn(move || play::sign_out(&agent, &info, &token));
         }
         self.forget(name);
+    }
+
+    fn end_code(&mut self) {
+        self.password.zeroize();
+        self.code.zeroize();
+        self.asks_code = None;
     }
 
     fn forget(&mut self, name: &str) {
@@ -514,6 +537,8 @@ impl Launcher {
                 self.password.zeroize();
                 self.password = typed;
             }
+            Message::CodeTyped(typed) => self.code = typed,
+            Message::MailAgain => return self.mail_again(),
             Message::SignIn => return self.sign_in(),
             Message::Keep(keep) => {
                 self.settings.keep = keep;
@@ -524,6 +549,7 @@ impl Launcher {
             Message::ShowAccounts => {
                 self.trouble = None;
                 self.adding = false;
+                self.end_code();
             }
             Message::Called => {
                 return window::latest().and_then(|id| {
@@ -534,7 +560,7 @@ impl Launcher {
                 self.trouble = None;
                 self.adding = true;
                 self.name.clear();
-                self.password.zeroize();
+                self.end_code();
                 return operation::focus("name");
             }
             Message::Main => return self.main(),
@@ -623,6 +649,14 @@ impl Launcher {
             }
         }
         Task::none()
+    }
+
+    fn mail_again(&mut self) -> Task<Message> {
+        let Some(info) = self.info.clone().filter(|_| !self.signing_in) else {
+            return Task::none();
+        };
+        self.code.zeroize();
+        self.send_sign_in(info)
     }
 
     fn server_answered(&mut self, answer: Result<Box<ServerInfo>, String>) -> Task<Message> {
@@ -714,7 +748,18 @@ impl Launcher {
             Err(refused) => {
                 let why = match refused {
                     Refused::Failed(why) => why,
+                    Refused::Code { mailed, wrong, why } => {
+                        self.asks_code = Some(mailed);
+                        self.then_play = play;
+                        if wrong {
+                            self.trouble = Some((Place::SignIn, why));
+                        } else {
+                            self.code_ask = why;
+                        }
+                        return operation::focus("code");
+                    }
                     Refused::Told(why) => {
+                        self.asks_code = None;
                         if let Some(name) = resuming {
                             self.forget(&name);
                             self.name = name;
@@ -727,7 +772,7 @@ impl Launcher {
             }
         };
         self.adding = false;
-        self.password.zeroize();
+        self.end_code();
         self.trouble = None;
         self.name.clear();
         self.settings.name = signed.name.clone();
@@ -902,6 +947,33 @@ pub mod tests {
         launcher.games.clear();
         press(&mut launcher, "Sign out", "after");
         assert_eq!(launcher.accounts(), ["bert"]);
+    }
+
+    #[test]
+    fn a_code_is_asked_after_the_password() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        launcher.name = "anna".into();
+        launcher.password = "old horse 1".into();
+        let asks = |mailed, why: &str| {
+            Message::SignedIn(Err(Refused::Code {
+                mailed,
+                wrong: why.contains("not right"),
+                why: why.into(),
+            }))
+        };
+        let _ = launcher.update(asks(true, "Type the code that we mailed to you."));
+        assert!(!launcher.typed_both() && launcher.password == "old horse 1");
+        press(&mut launcher, "Send another code", "code");
+        assert!(launcher.signing_in);
+        let _ = launcher.update(asks(false, "That code is not right."));
+        let _ = launcher.update(Message::CodeTyped("123456".into()));
+        assert!(launcher.typed_both());
+        press(&mut launcher, "Back", "app-code");
+        assert!(launcher.asks_code.is_none() && launcher.password.is_empty());
+        let _ = launcher.update(asks(false, "Type the code from your authenticator app."));
+        signed_in(&mut launcher, "anna");
+        assert!(launcher.asks_code.is_none() && !launcher.asks_name());
     }
 
     #[test]

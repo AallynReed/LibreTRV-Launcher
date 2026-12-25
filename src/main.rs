@@ -15,7 +15,7 @@ mod settings;
 mod update;
 mod view;
 
-pub const VERSION: &str = "2026.12.05a";
+pub const VERSION: &str = "2026.12.06a";
 
 fn main() -> iced::Result {
     if install::settle() {

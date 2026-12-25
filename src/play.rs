@@ -16,6 +16,8 @@ use crate::server::{self, ServerInfo};
 pub const EXE: &str = "Trove_x64.exe";
 const CHANNEL: &str = "131";
 const TICKET_MAX: u64 = 16 * 1024;
+/// The header of a refusal that asks for the account's code: `app` or `email`.
+const CODE: &str = "X-LibreTRV-Code";
 const TICKET_PREFIX: &str = "sign-in-";
 
 /// How long the ticket's file stays for a game that is slow to start.
@@ -47,6 +49,10 @@ struct Answer {
 pub enum Refused {
     /// The server refused it.
     Told(String),
+    /// The password is right and the account asks for a code too, which the server mails or an app
+    /// shows.
+    /// `wrong` when one was sent and refused.
+    Code { mailed: bool, wrong: bool, why: String },
     /// The server did not answer as it should; the sign-in may still be good.
     Failed(String),
 }
@@ -56,10 +62,11 @@ pub fn sign_in(
     info: &ServerInfo,
     name: &str,
     password: &str,
+    code: &str,
     keep: bool,
 ) -> Result<SignedIn, Refused> {
     let keep = if keep { "1" } else { "0" };
-    let form = [("username", name), ("password", password), ("keep", keep)];
+    let form = [("username", name), ("password", password), ("code", code), ("keep", keep)];
     ask(agent, info, "signin", &form)
 }
 
@@ -86,9 +93,15 @@ fn ask(
     let sent = agent.post(url(info, what)).send_form(form.iter().copied());
     let mut answer = sent.map_err(|error| Refused::Failed(server::unreachable(&error)))?;
     let status = answer.status().as_u16();
+    let from = answer.headers().get(CODE).map(|from| from == "email");
     let body = answer.body_mut().with_config().limit(TICKET_MAX);
     let text = Zeroizing::new(body.read_to_string().unwrap_or_default());
-    read_answer(status, &text)
+    match (read_answer(status, &text), from) {
+        (Err(Refused::Told(why)), Some(mailed)) => {
+            Err(Refused::Code { mailed, wrong: status == 401, why })
+        }
+        (answer, _) => answer,
+    }
 }
 
 fn read_answer(status: u16, text: &str) -> Result<SignedIn, Refused> {
@@ -360,7 +373,7 @@ mod tests {
         assert_eq!(read.token.unwrap().as_str(), "t");
         let told = |status, text| match read_answer(status, text) {
             Err(Refused::Told(why)) => (true, why),
-            Err(Refused::Failed(why)) => (false, why),
+            Err(Refused::Failed(why) | Refused::Code { why, .. }) => (false, why),
             Ok(_) => panic!("taken"),
         };
         assert_eq!(told(401, "Sign in again."), (true, "Sign in again.".into()));
