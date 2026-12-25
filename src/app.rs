@@ -29,6 +29,9 @@ const SIGN_IN_LASTS: Duration = Duration::from_secs(11 * 3600);
 /// A game that ends sooner than this did not start properly.
 const TOO_SOON: Duration = Duration::from_secs(20);
 
+/// How long the server's last answer is good for when the window gets the focus.
+const STALE: Duration = Duration::from_secs(5 * 60);
+
 pub fn run() -> iced::Result {
     let window = window::Settings {
         size: Size::new(1000.0, 640.0),
@@ -97,6 +100,13 @@ pub enum Message {
     Key(keyboard::Event),
 
     Server(Result<Box<ServerInfo>, String>),
+    /// Time to see whether there is something new.
+    Watch,
+    Focused,
+    /// What the server at this address says while the launcher is open, and a newer launcher.
+    Looked(String, Result<Box<ServerInfo>, String>, Result<Option<String>, String>),
+    UpdateLauncher,
+    LauncherUpdated(Result<Option<PathBuf>, String>),
     Updated(Box<ServerInfo>, Result<Option<PathBuf>, String>),
     Banners(Vec<Handle>),
     NextBanner,
@@ -147,6 +157,10 @@ pub struct Launcher {
     pub asking: bool,
     /// Looking for a newer launcher, or fetching it.
     pub updating: bool,
+    /// The version of a newer launcher, found while this one is open.
+    pub newer: Option<String>,
+    /// When the server was asked last.
+    asked: Instant,
     /// The banner's pictures, the one shown first.
     pub banners: VecDeque<Handle>,
     pub files: Files,
@@ -217,6 +231,8 @@ impl Launcher {
             info: None,
             asking: false,
             updating: false,
+            newer: None,
+            asked: Instant::now(),
             banners: VecDeque::new(),
             files: Files::Unknown,
             progress: Arc::default(),
@@ -263,6 +279,7 @@ impl Launcher {
         } else {
             Subscription::none()
         };
+        let watch = Subscription::run(|| ticks(10_000)).map(|()| Message::Watch);
         let ticks = if self.busy() {
             Subscription::run(|| ticks(100)).map(|()| Message::Tick)
         } else if !self.games.is_empty() {
@@ -275,10 +292,11 @@ impl Launcher {
             iced::Event::Window(window::Event::FileDropped(path)) => {
                 Some(Message::Files(vec![path]))
             }
+            iced::Event::Window(window::Event::Focused) => Some(Message::Focused),
             _ => None,
         });
         let keys = keyboard::listen().map(Message::Key);
-        Subscription::batch([ticks, turns, calls, keys, dropped])
+        Subscription::batch([ticks, turns, calls, keys, dropped, watch])
     }
 
     pub fn folder(&self) -> PathBuf {
@@ -444,9 +462,90 @@ impl Launcher {
             return operation::focus("server");
         };
         self.asking = true;
+        self.asked = Instant::now();
         self.trouble = None;
         let agent = self.agent.clone();
         work(move || Message::Server(server::info(&agent, &server).map(Box::new)))
+    }
+
+    /// Asks the server for news once its last answer is `old`.
+    fn look(&mut self, old: Duration) -> Task<Message> {
+        let quiet = self.asking || self.updating || self.info.is_none();
+        let Some(server) = self.server.clone().filter(|_| !quiet) else {
+            return Task::none();
+        };
+        if self.asked.elapsed() < old {
+            return Task::none();
+        }
+        self.asked = Instant::now();
+        let agent = self.agent.clone();
+        work(move || {
+            let info = server::info(&agent, &server);
+            let base = info.as_ref().ok().and_then(|info| info.files.as_deref());
+            let newer = base.map_or(Ok(None), |base| update::version(&agent, base));
+            Message::Looked(server, info.map(Box::new), newer)
+        })
+    }
+
+    /// Takes what is new; a running game goes on as it is.
+    fn looked(
+        &mut self,
+        server: &str,
+        answer: Result<Box<ServerInfo>, String>,
+        newer: Result<Option<String>, String>,
+    ) -> Task<Message> {
+        if self.server.as_deref() != Some(server) || self.asking || self.updating {
+            return Task::none();
+        }
+        let info = match answer {
+            Ok(info) => *info,
+            Err(why) => {
+                self.say(&format!("Nothing new: {why}"));
+                return Task::none();
+            }
+        };
+        match newer {
+            Ok(newer) => self.newer = newer,
+            Err(why) => self.say(&why),
+        }
+        let Some(before) =
+            self.info.replace(info).filter(|before| Some(before) != self.info.as_ref())
+        else {
+            return Task::none();
+        };
+        let info = self.info.as_ref().expect("it was just put there");
+        let new_build = info.build != before.build || info.files != before.files;
+        let banner =
+            if info.banner == before.banner { Task::none() } else { self.fetch_banner(info) };
+        if !new_build {
+            return banner;
+        }
+        self.say(&format!("The server plays build {} now.", info.build));
+        // A download or check under way looks at the build again when it ends.
+        let check = if self.busy() { Task::none() } else { self.check(false) };
+        Task::batch([banner, check])
+    }
+
+    fn fetch_banner(&self, info: &ServerInfo) -> Task<Message> {
+        let agent = self.agent.clone();
+        let Some(url) = info.banner.clone() else {
+            return Task::done(Message::Banners(Vec::new()));
+        };
+        work(move || {
+            let pictures = server::pictures(&agent, &url);
+            Message::Banners(pictures.iter().filter_map(|bytes| look::picture(bytes)).collect())
+        })
+    }
+
+    fn update_launcher(&mut self) -> Task<Message> {
+        let base = self.info.as_ref().and_then(|info| info.files.clone());
+        let Some(base) = base.filter(|_| !self.busy() && !self.updating && !self.signing_in) else {
+            return Task::none();
+        };
+        self.updating = true;
+        self.trouble = None;
+        let agent = self.agent.clone();
+        work(move || Message::LauncherUpdated(update::run(&agent, &base)))
     }
 
     fn check(&mut self, every: bool) -> Task<Message> {
@@ -950,9 +1049,29 @@ impl Launcher {
             Message::Tick => return self.tick(),
             Message::Key(event) => return self.key(&event),
             Message::Server(answer) => return self.server_answered(answer),
+            Message::Watch => {
+                // Not every launcher at the same moment.
+                let spread = Duration::from_millis(u64::from(std::process::id()) * 7919 % 180_000);
+                return self.look(Duration::from_secs(9 * 60) + spread);
+            }
+            Message::Focused => return self.look(STALE),
+            Message::Looked(server, answer, newer) => return self.looked(&server, answer, newer),
+            Message::UpdateLauncher => return self.update_launcher(),
+            Message::LauncherUpdated(done) => {
+                self.updating = false;
+                self.newer = None;
+                if self.go_on_in(done) {
+                    return iced::exit();
+                }
+            }
             Message::Updated(info, done) => return self.updated(*info, done),
             Message::Banners(pictures) => self.banners = pictures.into(),
             Message::NextBanner => self.banners.rotate_left(1.min(self.banners.len())),
+            Message::Checked(Ok((list, _)))
+                if self.info.as_ref().is_some_and(|info| info.build != list.build) =>
+            {
+                return self.check(false);
+            }
             Message::Checked(Ok((_, lacks))) if lacks.files == 0 => self.files = Files::Ready,
             Message::Checked(Ok((list, lacks))) => {
                 self.say(&format!("{} files to download.", lacks.files));
@@ -1028,6 +1147,9 @@ impl Launcher {
         let Some(base) = info.files.clone() else {
             return self.enter(info);
         };
+        if update::just_updated() {
+            return self.enter(info);
+        }
         self.updating = true;
         let agent = self.agent.clone();
         work(move || Message::Updated(Box::new(info), update::run(&agent, &base)))
@@ -1040,9 +1162,17 @@ impl Launcher {
         done: Result<Option<PathBuf>, String>,
     ) -> Task<Message> {
         self.updating = false;
+        if self.go_on_in(done) {
+            return iced::exit();
+        }
+        self.enter(info)
+    }
+
+    /// Starts the launcher that an update put in place; false when this one stays.
+    fn go_on_in(&mut self, done: Result<Option<PathBuf>, String>) -> bool {
         match done {
             Ok(Some(exe)) => match update::start(&exe) {
-                Ok(()) => return iced::exit(),
+                Ok(()) => return true,
                 Err(error) => {
                     let why = format!("The updated launcher did not start: {error}.");
                     self.trouble = Some((Place::Server, why));
@@ -1051,17 +1181,11 @@ impl Launcher {
             Ok(None) => {}
             Err(why) => self.trouble = Some((Place::Server, why)),
         }
-        self.enter(info)
+        false
     }
 
     fn enter(&mut self, info: ServerInfo) -> Task<Message> {
-        let (agent, url) = (self.agent.clone(), info.banner.clone());
-        let banner = url.map(|url| {
-            work(move || {
-                let pictures = server::pictures(&agent, &url);
-                Message::Banners(pictures.iter().filter_map(|bytes| look::picture(bytes)).collect())
-            })
-        });
+        let banner = self.fetch_banner(&info);
         self.say(&format!("{} plays build {}.", info.name, info.build));
         self.info = Some(info);
         let (server, name) = (self.server.clone().unwrap_or_default(), self.settings.name.clone());
@@ -1070,7 +1194,6 @@ impl Launcher {
             self.save();
         }
         let first = if self.name.is_empty() { "name" } else { "password" };
-        let banner = banner.unwrap_or_else(Task::none);
         Task::batch([banner, self.check(false), self.ask_shown(), operation::focus(first)])
     }
 
@@ -1082,7 +1205,7 @@ impl Launcher {
         }
         self.settings.server = None;
         self.save();
-        (self.server, self.info) = (None, None);
+        (self.server, self.info, self.newer) = (None, None, None);
         self.banners.clear();
         self.files = Files::Unknown;
         self.settings_open = false;
@@ -1390,6 +1513,45 @@ pub mod tests {
         assert!(launcher.copied);
         press(&mut launcher, "Close", "details-copied");
         assert!(!launcher.copied && !launcher.settings_open);
+    }
+
+    #[test]
+    fn news_come_while_it_is_open() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        signed_in(&mut launcher, "anna");
+        launcher.games.push(Game::running("anna"));
+        let server = launcher.server.clone().unwrap();
+        let info = launcher.info.clone().unwrap();
+        let mut look = |server: &str, info: Result<ServerInfo, String>, newer: Option<&str>| {
+            let newer = Ok(newer.map(str::to_owned));
+            let _ = launcher.update(Message::Looked(server.into(), info.map(Box::new), newer));
+            launcher.trouble.is_none() && launcher.games.len() == 1
+        };
+        assert!(look(&server, Err("The server cannot be reached.".into()), None));
+        let news = ServerInfo { notice: Some("Hello.".into()), ..info.clone() };
+        assert!(look("https://other.example.org", Ok(news.clone()), None));
+        assert!(look(&server, Ok(news.clone()), Some("2030.01.01a")));
+        assert_eq!(launcher.info.as_ref(), Some(&news), "the other server's answer came too late");
+        assert!(matches!(launcher.files, Files::Ready));
+        press(&mut launcher, "", "news");
+
+        let list = |build: &str| Arc::new(FileList { build: build.into(), files: Vec::new() });
+        let lacks = Lacks { files: 2, bytes: 2_000_000, all: false };
+        launcher.files = Files::Fetching;
+        let files = Some("https://files.example.org".to_owned());
+        let build = ServerInfo { build: "Y".into(), files, ..news };
+        let answer = Message::Looked(server, Ok(Box::new(build)), Ok(None));
+        let _ = launcher.update(answer);
+        assert!(matches!(launcher.files, Files::Fetching) && launcher.newer.is_none());
+        let _ = launcher.update(Message::Fetched(Ok(())));
+        assert!(matches!(launcher.files, Files::Checking));
+        let _ = launcher.update(Message::Checked(Ok((list("X"), lacks))));
+        assert!(matches!(launcher.files, Files::Checking), "that was the build before");
+        let _ = launcher.update(Message::Checked(Ok((list("Y"), lacks))));
+        assert_eq!(press(&mut launcher, "Update", "new-build"), 1);
+        assert_eq!(launcher.games.len(), 1);
+        assert!(launcher.trouble.as_ref().is_some_and(|(_, why)| why.contains("Close the game")));
     }
 
     #[test]

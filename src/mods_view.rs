@@ -270,12 +270,20 @@ pub fn tabs(app: &Launcher) -> Part<'_> {
         words(format!("{count} {updates}"), 13.0, look::LAMP)
     });
     let tabs = row![tab("Play", !app.mods_open, Message::ShowMods(false)), mods];
-    container(tabs.push(news).spacing(6).align_y(Alignment::Center))
-        .padding([6, 28])
-        .width(Length::Fill)
-        .height(Length::Fixed(TABS))
-        .style(look::filled(look::PANEL))
-        .into()
+    let newer = app.newer.as_ref().map(|version| {
+        let said = words(format!("Launcher {version} is out."), 14.0, look::INK);
+        row![said, link("Update it now", Message::UpdateLauncher)]
+            .spacing(12)
+            .align_y(Alignment::Center)
+    });
+    container(
+        tabs.push(news).push(space::horizontal()).push(newer).spacing(6).align_y(Alignment::Center),
+    )
+    .padding([6, 28])
+    .width(Length::Fill)
+    .height(Length::Fixed(TABS))
+    .style(look::filled(look::PANEL))
+    .into()
 }
 
 /// The height of the tabs.

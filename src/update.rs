@@ -18,23 +18,35 @@ const UPDATED: &str = "--updated";
 /// The public key of the updates, as hex; a launcher built without one does not update itself.
 const KEY: Option<&str> = option_env!("LIBRETRV_UPDATE_KEY");
 
-/// Puts a newer launcher in the place of this one, when `base` has one, and gives its path.
-pub fn run(agent: &Agent, base: &str) -> Result<Option<PathBuf>, String> {
-    if cfg!(debug_assertions) || just_updated() {
+/// The launcher at `base` when it is newer than this one, refused when it is not signed.
+fn find(agent: &Agent, base: &str) -> Result<Option<Newest>, String> {
+    if cfg!(debug_assertions) {
         return Ok(None);
     }
     let Some(key) = KEY else { return Ok(None) };
-    let Some(newest) = files::launcher(agent, base) else {
-        return Ok(None);
-    };
+    let newest = files::launcher(agent, base).filter(|newest| newer(&newest.version, VERSION));
+    match newest {
+        Some(newest) if !signed(key, &newest) => {
+            Err(failed(&newest.version, "The update is not signed by the launcher's makers."))
+        }
+        newest => Ok(newest),
+    }
+}
+
+fn failed(version: &str, why: &str) -> String {
+    format!("The launcher could not update to {version}. {why}")
+}
+
+/// The version of a newer launcher at `base`.
+pub fn version(agent: &Agent, base: &str) -> Result<Option<String>, String> {
+    Ok(find(agent, base)?.map(|newest| newest.version))
+}
+
+/// Puts a newer launcher in the place of this one, when `base` has one, and gives its path.
+pub fn run(agent: &Agent, base: &str) -> Result<Option<PathBuf>, String> {
+    let Some(newest) = find(agent, base)? else { return Ok(None) };
     let (version, file) = (&newest.version, &newest.file);
-    if !newer(version, VERSION) {
-        return Ok(None);
-    }
-    let failed = |why: String| format!("The launcher could not update to {version}. {why}");
-    if !signed(key, &newest) {
-        return Err(failed("The update is not signed by the launcher's makers.".into()));
-    }
+    let failed = |why: String| failed(version, &why);
     let exe = std::env::current_exe().map_err(|error| failed(error.to_string()))?;
     let new = exe.with_extension(format!("new{}", std::process::id()));
     let done = files::one(agent, base, file, &new).and_then(|()| {

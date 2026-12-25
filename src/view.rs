@@ -257,6 +257,11 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
                 return ("Install", true, format!("{size} to download."));
             }
             let files = if lacks.files == 1 { "file" } else { "files" };
+            if !app.games.is_empty() {
+                let words =
+                    "A new version of the game is out. Update it once you have closed the game.";
+                return ("Update", true, words.into());
+            }
             ("Update", true, format!("{} {files} to download, {size}.", lacks.files))
         }
         Files::Fetching => {

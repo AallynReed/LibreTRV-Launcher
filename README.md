@@ -12,6 +12,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - Each file is checked against the server's list before it is used. "Check every file" in Settings repairs a damaged install.
 - The first start puts the launcher in `%LOCALAPPDATA%\LibreTRV`, with shortcuts on the desktop and in the Start menu. It needs no admin rights. To remove it, delete that folder and the shortcuts.
 - It keeps itself up to date from the server that it opens, at each start, and takes only updates signed with the key it was built with.
+- While it is open it asks the server every 10 minutes for a new build, notice or launcher, and says so without touching a running game.
 - An installed game can be played while the host of its files is down.
 - The Mods tab lists the mods in the game folder, turns them on and off, updates and removes them, and installs more, modpacks included, from the Mods hub and Trovesaurus. It uses the library of [Better Trove Tools](https://github.com/AallynReed/BetterTroveTools).
 - It keeps several accounts, each with its own Play button, and several can be in the game at once.
