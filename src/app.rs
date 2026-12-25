@@ -887,16 +887,19 @@ impl Launcher {
                         }
                         return operation::focus("code");
                     }
-                    Refused::Told(why) => {
+                    Refused::Told(why) | Refused::Ended(why) => {
                         self.asks_code = None;
                         if let Some(name) = resuming {
-                            self.forget(&name);
+                            if ended {
+                                self.forget(&name);
+                            }
                             self.name = name;
                             self.adding = true;
                         }
                         why
                     }
                 };
+                let ended = matches!(refused, Refused::Ended(_));
                 return self.fail(Place::SignIn, why).chain(operation::focus("password"));
             }
         };

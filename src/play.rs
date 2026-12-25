@@ -18,6 +18,8 @@ const CHANNEL: &str = "131";
 const TICKET_MAX: u64 = 16 * 1024;
 /// The header of a refusal that asks for the account's code: `app` or `email`.
 const CODE: &str = "X-LibreTRV-Code";
+/// The header of a refusal that ends a kept sign-in.
+const ENDED: &str = "X-LibreTRV-Ended";
 const TICKET_PREFIX: &str = "sign-in-";
 
 /// How long the ticket's file stays for a game that is slow to start.
@@ -49,6 +51,8 @@ struct Answer {
 pub enum Refused {
     /// The server refused it.
     Told(String),
+    /// The kept sign-in works no longer.
+    Ended(String),
     /// The password is right and the account asks for a code too, which the server mails or an app
     /// shows.
     /// `wrong` when one was sent and refused.
@@ -93,6 +97,7 @@ fn ask(
     let sent = agent.post(url(info, what)).send_form(form.iter().copied());
     let mut answer = sent.map_err(|error| Refused::Failed(server::unreachable(&error)))?;
     let status = answer.status().as_u16();
+    let ended = answer.headers().contains_key(ENDED);
     let from = answer.headers().get(CODE).map(|from| from == "email");
     let body = answer.body_mut().with_config().limit(TICKET_MAX);
     let text = Zeroizing::new(body.read_to_string().unwrap_or_default());
@@ -100,6 +105,7 @@ fn ask(
         (Err(Refused::Told(why)), Some(mailed)) => {
             Err(Refused::Code { mailed, wrong: status == 401, why })
         }
+        (Err(Refused::Told(why)), None) if ended => Err(Refused::Ended(why)),
         (answer, _) => answer,
     }
 }
@@ -372,7 +378,7 @@ mod tests {
         assert_eq!((read.name.as_str(), read.ticket.0.as_str()), ("Someone", ticket));
         assert_eq!(read.token.unwrap().as_str(), "t");
         let told = |status, text| match read_answer(status, text) {
-            Err(Refused::Told(why)) => (true, why),
+            Err(Refused::Told(why) | Refused::Ended(why)) => (true, why),
             Err(Refused::Failed(why) | Refused::Code { why, .. }) => (false, why),
             Ok(_) => panic!("taken"),
         };
