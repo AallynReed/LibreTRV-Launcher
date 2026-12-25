@@ -221,6 +221,13 @@ impl Game {
         runs
     }
 
+    pub fn id(&self) -> u32 {
+        match &self.process {
+            Process::Own(child) => child.id(),
+            Process::Found(trace) => trace.id,
+        }
+    }
+
     pub fn age(&self) -> Duration {
         self.since.elapsed()
     }

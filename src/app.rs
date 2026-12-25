@@ -108,6 +108,11 @@ pub enum Message {
     OpenSettings,
     ShowMods(bool),
     ShowShots,
+    /// Whether the account starts with the others that are picked.
+    Together(String, bool),
+    PlayTogether,
+    Arrange,
+    Arranged(Result<(), String>),
     Shots(shots::Message),
     /// Shows the mods of an account, or the shared ones.
     ModsOf(Option<String>),
@@ -271,6 +276,8 @@ pub struct Launcher {
     pub moving: Option<Move>,
     pub mods_open: bool,
     pub shots: Shots,
+    /// The accounts that still have to start, one after the other.
+    queue: VecDeque<String>,
     pub mods: Mods,
     /// The account whose mods the Mods tab shows; none for the shared ones.
     pub mods_of: Option<String>,
@@ -351,6 +358,7 @@ impl Launcher {
             moving: None,
             mods_open: false,
             shots: Shots::default(),
+            queue: VecDeque::new(),
             mods: Mods::new(),
             mods_of: None,
             assign: None,
@@ -935,6 +943,43 @@ impl Launcher {
         }
     }
 
+    pub fn is_together(&self, name: &str) -> bool {
+        self.settings.plays_together(self.server.as_deref().unwrap_or_default(), name)
+    }
+
+    /// The picked accounts that are not in the game yet.
+    pub fn together(&self) -> Vec<&str> {
+        let mut names = self.accounts();
+        names.retain(|name| self.is_together(name) && !self.plays(name));
+        names
+    }
+
+    /// Starts the next of the accounts that start together. One that cannot stops the rest, so that
+    /// what is wrong with it is seen.
+    fn play_next(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        while !self.signing_in {
+            if self.trouble.is_some() || self.asks_code.is_some() {
+                self.queue.clear();
+            }
+            let Some(name) = self.queue.pop_front() else { break };
+            tasks.push(self.play(name));
+            if self.queue.is_empty() && !self.signing_in {
+                tasks.push(self.arrange());
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    /// Puts the windows of the running games beside each other.
+    fn arrange(&self) -> Task<Message> {
+        let ids: Vec<u32> = self.games.iter().map(play::Game::id).collect();
+        if ids.len() < 2 {
+            return Task::none();
+        }
+        work(move || Message::Arranged(pc::arrange(&ids)))
+    }
+
     /// The main button, whatever it says.
     fn main(&mut self) -> Task<Message> {
         if self.asking || self.updating || self.signing_in {
@@ -978,6 +1023,7 @@ impl Launcher {
         let before = (self.trouble.clone(), self.mods.trouble.clone(), self.shots.trouble.clone());
         let theme = self.info.as_ref().and_then(|info| info.theme.clone());
         let task = self.act(message);
+        let task = Task::batch([task, self.play_next()]);
         let named = self.info.as_ref().and_then(|info| info.theme.clone());
         if named != theme {
             self.paint();
@@ -1110,6 +1156,22 @@ impl Launcher {
                 return operation::focus("name");
             }
             Message::Main => return self.main(),
+            Message::Together(name, on) => {
+                let server = self.server.clone().unwrap_or_default();
+                self.settings.set_together(&server, &name, on);
+                self.save();
+            }
+            Message::PlayTogether => {
+                self.trouble = None;
+                self.queue = self.together().into_iter().map(str::to_owned).collect();
+            }
+            Message::Arrange => return self.arrange(),
+            Message::Arranged(done) => {
+                if let Err(why) = done {
+                    let why = format!("The windows could not be arranged: {why}");
+                    return self.fail(Place::SignIn, why);
+                }
+            }
             Message::ShowShots => {
                 self.mods_open = false;
                 return self.shots.show();
@@ -1930,6 +1992,48 @@ pub mod tests {
     }
 
     #[test]
+    fn picked_accounts_start_together() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        for name in ["anna", "bert", "carl"] {
+            signed_in(&mut launcher, name);
+        }
+        for name in ["anna", "bert"] {
+            let _ = launcher.update(Message::Together(name.into(), true));
+        }
+        assert_eq!(launcher.together(), ["anna", "bert"]);
+        // Any program does that takes the game's arguments and ends.
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let exe = launcher.folder().join(play::EXE);
+        std::fs::remove_file(&exe).unwrap();
+        std::fs::copy(system.join("System32/where.exe"), &exe).unwrap();
+        press(&mut launcher, "Play 2 together", "together");
+        let names: Vec<&str> = launcher.games.iter().map(|game| game.name.as_str()).collect();
+        assert_eq!(names, ["anna", "bert"]);
+        assert!(launcher.queue.is_empty() && launcher.together().is_empty());
+
+        // The first has to type its password: the second waits for another try.
+        launcher.games.clear();
+        launcher.passing.retain(|session| session.signed.name != "anna");
+        let server = launcher.server.clone().unwrap();
+        launcher.settings.add_account(&server, "anna");
+        let _ = launcher.update(Message::PlayTogether);
+        assert!(launcher.games.is_empty() && launcher.queue.is_empty() && launcher.asks_name());
+    }
+
+    #[test]
+    fn a_kept_sign_in_is_waited_for() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        launcher.signing_in = true;
+        launcher.queue = ["anna".to_owned(), "bert".to_owned()].into();
+        let _ = launcher.update(Message::Tick);
+        assert_eq!(launcher.queue.len(), 2);
+        let _ = launcher.update(Message::SignedIn(Err(Refused::Failed("No.".into()))));
+        assert!(launcher.queue.is_empty(), "one that cannot start stops the rest");
+    }
+
+    #[test]
     fn screenshots_have_a_tab() {
         let own = tempfile::tempdir().unwrap();
         let mut launcher = ready(own.path());
@@ -1987,8 +2091,8 @@ pub mod tests {
         assert_eq!(stops(&launcher, false), 8);
         signed_in(&mut launcher, "anna");
         signed_in(&mut launcher, "bert");
-        // Three tabs, three for each account, "Add an account", Play and Settings.
-        assert_eq!(stops(&launcher, false), 12);
+        // Three tabs, four for each account, "Add an account", Play and Settings.
+        assert_eq!(stops(&launcher, false), 14);
         launcher.settings_open = true;
         let size = Size::new(1000.0, 640.0);
         let theme = launcher.theme.clone();

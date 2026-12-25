@@ -29,6 +29,8 @@ pub struct Settings {
     pub accounts: Vec<Account>,
     /// The accounts with mods of their own (`crate::apart`).
     pub own_mods: Vec<Account>,
+    /// The accounts that start together.
+    pub together: Vec<Account>,
     /// Whether the next sign-in is kept (`crate::kept`).
     pub keep: bool,
     /// The file was there and neither it nor the copy before it could be read.
@@ -109,6 +111,7 @@ impl Default for Settings {
             name: String::new(),
             accounts: Vec::new(),
             own_mods: Vec::new(),
+            together: Vec::new(),
             keep: true,
             damaged: false,
         }
@@ -191,6 +194,7 @@ impl Settings {
 
     pub fn drop_account(&mut self, server: &str, name: &str) {
         self.accounts.retain(|account| account.server != server || account.name != name);
+        self.set_together(server, name, false);
     }
 
     pub fn has_own_mods(&self, server: &str, name: &str) -> bool {
@@ -201,6 +205,17 @@ impl Settings {
         self.own_mods.retain(|account| account.server != server || account.name != name);
         if own {
             self.own_mods.push(Account::new(server, name));
+        }
+    }
+
+    pub fn plays_together(&self, server: &str, name: &str) -> bool {
+        self.together.iter().any(|account| account.server == server && account.name == name)
+    }
+
+    pub fn set_together(&mut self, server: &str, name: &str, together: bool) {
+        self.together.retain(|account| account.server != server || account.name != name);
+        if together {
+            self.together.push(Account::new(server, name));
         }
     }
 

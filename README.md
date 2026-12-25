@@ -17,7 +17,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - An installed game can be played while the host of its files is down.
 - The Mods tab lists the mods in the game folder, turns them on and off, updates and removes them, and installs more, modpacks included, from the Mods hub and Trovesaurus. It uses the library of [Better Trove Tools](https://github.com/AallynReed/BetterTroveTools).
 - The Screenshots tab shows the pictures that the game saves in `Documents\Trove`, and opens, copies or deletes them. A deleted one goes to the recycle bin.
-- It keeps several accounts, each with its own Play button, and several can be in the game at once.
+- It keeps several accounts, each with its own Play button, and several can be in the game at once. Tick some of them to start them together; their windows are then put beside each other.
 - It asks for the code of an account with two-factor sign-in.
 - An account can have mods of its own, or play with the shared ones.
 - Mod files of your own (`.tmod`, `.zip`, and `.tpack` modpacks) can be added, and each goes to the accounts you pick.

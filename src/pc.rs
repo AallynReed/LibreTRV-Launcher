@@ -66,6 +66,51 @@ fn screen(line: &str) -> Option<Rectangle> {
     Some(Rectangle { x, y, width, height })
 }
 
+/// Gives the first window of each of the programs `ids` its part of the first screen, and waits a
+/// minute for the ones that have none yet. Windows are only moved, never brought to the front.
+pub fn arrange(ids: &[u32]) -> Result<(), String> {
+    let screen = *screens()?.first().ok_or("Windows names no screen.")?;
+    let windows = ids.iter().zip(grid(ids.len(), screen));
+    let places =
+        windows.map(|(id, at)| format!("{id} {} {} {} {}", at.x, at.y, at.width, at.height));
+    let places = places.collect::<Vec<_>>().join("|");
+    powershell(ARRANGE, &[("TRV_WINDOWS", places.as_ref())]).map(drop)
+}
+
+const ARRANGE: &str = r#"$ErrorActionPreference = 'Stop'
+Add-Type -Namespace Trv -Name Win -MemberDefinition '
+[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int how);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint how);'
+$left = @($env:TRV_WINDOWS -split '\|')
+$until = (Get-Date).AddSeconds(60)
+while ($left.Count -and (Get-Date) -lt $until) {
+  $left = @(foreach ($one in $left) {
+    $id, $x, $y, $width, $height = $one -split ' '
+    $program = Get-Process -Id $id -ErrorAction SilentlyContinue
+    if (-not $program) { continue }
+    $window = $program.MainWindowHandle
+    if ($window -eq [IntPtr]::Zero) { $one; continue }
+    [void][Trv.Win]::ShowWindowAsync($window, 9)
+    Start-Sleep -Milliseconds 200
+    [void][Trv.Win]::SetWindowPos($window, [IntPtr]::Zero, $x, $y, $width, $height, 0x14)
+  })
+  if ($left.Count) { Start-Sleep -Milliseconds 500 }
+}"#;
+
+/// `screen` in as many parts as there are windows, in rows that are as square as they can be.
+fn grid(windows: usize, screen: Rectangle) -> Vec<Rectangle> {
+    let columns = (1..).find(|columns| columns * columns >= windows).unwrap_or(1).max(1);
+    let rows = windows.div_ceil(columns).max(1);
+    let (width, height) = (screen.width / columns as f32, screen.height / rows as f32);
+    let place = |n: usize| Rectangle {
+        x: (screen.x + (n % columns) as f32 * width).round(),
+        y: (screen.y + (n / columns) as f32 * height).round(),
+        width: width.floor(),
+        height: height.floor(),
+    };
+    (0..windows).map(place).collect()
+}
+
 /// Where a window that would be at `at` goes instead, when no screen shows enough of its title to
 /// drag it.
 pub fn back_on_screen(at: Point, size: Size, screens: &[Rectangle]) -> Option<Point> {
@@ -99,6 +144,55 @@ mod tests {
         assert_eq!(back(-1200.0, 200.0, &[first]), Some(Point::new(460.0, 200.0)));
         assert_eq!(back(1700.0, 900.0, &[first]), None, "enough is seen to drag it");
         assert!(back(1850.0, 900.0, &[first]).is_some() && back(0.0, -40.0, &[first]).is_some());
+    }
+
+    #[test]
+    fn windows_share_the_screen() {
+        let screen = screen("0 40 1920 1000").unwrap();
+        let grid = |windows| {
+            let grid = grid(windows, screen);
+            grid.iter().map(|at| (at.x, at.y, at.width, at.height)).collect::<Vec<_>>()
+        };
+        assert_eq!(grid(1), [(0.0, 40.0, 1920.0, 1000.0)]);
+        assert_eq!(grid(2), [(0.0, 40.0, 960.0, 1000.0), (960.0, 40.0, 960.0, 1000.0)]);
+        assert_eq!(grid(3)[2], (0.0, 540.0, 960.0, 500.0));
+        assert_eq!(grid(5)[4], (640.0, 540.0, 640.0, 500.0));
+        assert!(grid(0).is_empty());
+    }
+
+    #[test]
+    #[ignore = "opens two small windows for a moment"]
+    fn windows_are_arranged() {
+        let window = "Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition '
+public class Quiet : System.Windows.Forms.Form { protected override bool ShowWithoutActivation { get { return true; } } }'
+$form = New-Object Quiet
+$form.StartPosition = 'Manual'
+$form.Size = New-Object Drawing.Size 300, 200
+$form.Show()
+foreach ($n in 1..150) {
+  [Windows.Forms.Application]::DoEvents()
+  Start-Sleep -Milliseconds 100
+  if ($form.Width -gt 400) { break }
+}
+\"$($form.Left) $($form.Top) $($form.Width) $($form.Height)\"";
+        let open = || {
+            Command::new("powershell.exe")
+                .args(["-NoProfile", "-STA", "-Command", window])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let programs = [open(), open()];
+        let ids = [programs[0].id(), programs[1].id()];
+        arrange(&ids).unwrap();
+        let places = grid(2, screens().unwrap()[0]);
+        for (program, place) in programs.into_iter().zip(places) {
+            let said = program.wait_with_output().unwrap().stdout;
+            let said = String::from_utf8_lossy(&said);
+            assert_eq!(said.lines().last().and_then(screen), Some(place), "{said}");
+        }
     }
 
     #[test]

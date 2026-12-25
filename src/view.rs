@@ -93,7 +93,10 @@ fn trouble(app: &Launcher, place: Place) -> Option<Part<'_>> {
     (*at == place).then(|| words(why.as_str(), 14.0, look::BAD).into())
 }
 
-pub fn plain(label: &str, press: Option<Message>) -> Part<'_> {
+pub fn plain<'a>(
+    label: impl iced::widget::text::IntoFragment<'a>,
+    press: Option<Message>,
+) -> Part<'a> {
     let on = press.is_some();
     let button = button(iced::widget::text(label).size(15))
         .padding([8, 16])
@@ -111,8 +114,13 @@ fn eye<'a>(shut: bool, press: Message) -> Part<'a> {
         if shut { (EYE, "Show the login name") } else { (EYE_SHUT, "Hide the login name") };
     let icon = iced::widget::text(icon).size(16).font(iced::Font::with_name("Segoe MDL2 Assets"));
     let eye = button(icon).padding([8, 6]).style(look::link).on_press(press);
+    hint(reach(eye, true), does)
+}
+
+/// `part`, which says what it `does` under the mouse.
+fn hint<'a>(part: Part<'a>, does: &'a str) -> Part<'a> {
     let hint = container(words(does, 13.0, look::INK)).padding([4, 8]).style(look::dialog);
-    tooltip(reach(eye, true), hint, tooltip::Position::Top).into()
+    tooltip(part, hint, tooltip::Position::Top).into()
 }
 
 pub fn tab<'a>(
@@ -157,7 +165,9 @@ fn address(app: &Launcher) -> Part<'_> {
 /// The accounts, each with its own Play.
 fn accounts(app: &Launcher) -> Part<'_> {
     let ready = matches!(app.files, Files::Ready) && app.info.is_some() && !app.signing_in;
-    let rows = app.accounts().into_iter().map(|name| {
+    let names = app.accounts();
+    let several = names.len() > 1;
+    let rows = names.into_iter().map(|name| {
         let plays = app.plays(name);
         let label = match () {
             () if plays => "Playing",
@@ -172,11 +182,16 @@ fn accounts(app: &Launcher) -> Part<'_> {
             .push(eye(!revealed, Message::Reveal(name.to_owned())))
             .spacing(10)
             .align_y(Alignment::Center);
-        let whole = row![
-            container(names).width(Length::Fill).clip(true),
-            link("Sign out", Message::SignOut(name.to_owned())),
-            container(plain(label, play)).align_right(Length::Fixed(104.0)),
-        ];
+        let pick = several.then(|| {
+            let press = |on| Message::Together(name.to_owned(), on);
+            let tick = checkbox(app.is_together(name)).on_toggle(press).style(look::check);
+            hint(reach(tick, true), "Start this one with the others that are ticked")
+        });
+        let whole = row![]
+            .push(pick)
+            .push(container(names).width(Length::Fill).clip(true))
+            .push(link("Sign out", Message::SignOut(name.to_owned())))
+            .push(container(plain(label, play)).align_right(Length::Fixed(104.0)));
         container(whole.spacing(12).align_y(Alignment::Center))
             .padding([4, 14])
             .style(look::card)
@@ -184,9 +199,17 @@ fn accounts(app: &Launcher) -> Part<'_> {
     });
     let rows = Column::with_children(rows).spacing(6).padding(iced::Padding::ZERO.right(14));
     let list = scrollable(rows).style(look::scroll).height(Length::Fill);
+    let together = app.together().len();
+    let together = (several && together > 1).then(|| {
+        let press = ready.then_some(Message::PlayTogether);
+        plain(format!("Play {together} together"), press)
+    });
+    let arrange = app.games.len() > 1;
+    let arrange = arrange.then(|| link("Arrange the windows", Message::Arrange));
+    let foot = row![link("Add an account", Message::AddAccount)].push(arrange).push(together);
     column![list]
         .push(trouble(app, Place::SignIn))
-        .push(link("Add an account", Message::AddAccount))
+        .push(foot.spacing(18).align_y(Alignment::Center))
         .spacing(6)
         .into()
 }
