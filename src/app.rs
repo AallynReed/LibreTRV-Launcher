@@ -1044,6 +1044,15 @@ pub mod tests {
         count
     }
 
+    /// Waits for what a pressed button makes on its thread.
+    fn wait_for(path: &std::path::Path) {
+        let begun = Instant::now();
+        while !path.exists() {
+            assert!(begun.elapsed() < Duration::from_secs(20), "{}", path.display());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn signed_in(launcher: &mut Launcher, name: &str) {
         launcher.signing_in = true;
         let _ = launcher.update(Message::SignedIn(Ok(Box::new(play::signed(name)))));
@@ -1135,17 +1144,11 @@ pub mod tests {
         press(&mut launcher, "Add", "assign-anna");
         assert!(launcher.assign.as_ref().is_some_and(|asked| asked.working));
         let anna = Some("anna".to_owned());
-        let (parted, done) = assign::apply(&assign::Job {
-            game: game.clone(),
-            files: vec![file],
-            part: vec!["anna".to_owned()],
-            add: vec![anna.clone()],
-            remove: Vec::new(),
-        });
-        let _ = launcher.update(Message::Assigned(parted, done));
-        assert!(launcher.has_own_mods("anna") && !launcher.has_own_mods("bert"));
         let annas = apart::folder(&game, "anna").join("mods/hat.tmod");
-        assert!(annas.exists() && !game.join("mods/hat.tmod").exists());
+        wait_for(&annas);
+        let _ = launcher.update(Message::Assigned(vec!["anna".to_owned()], Ok(())));
+        assert!(launcher.has_own_mods("anna") && !launcher.has_own_mods("bert"));
+        assert!(!game.join("mods/hat.tmod").exists());
         let _ = launcher.update(Message::AssignMod(annas.display().to_string()));
         assert_eq!(launcher.assign.as_ref().unwrap().picked, [anna].into());
         press(&mut launcher, "Back", "assigned");
@@ -1167,8 +1170,8 @@ pub mod tests {
         assert_eq!(launcher.folder_of("anna").unwrap(), game);
         press(&mut launcher, "Give it mods of its own", "give");
         assert!(launcher.parting);
-        let done = apart::prepare(&game, "anna").map(|_| ());
-        let _ = launcher.update(Message::Parted("anna".into(), done));
+        wait_for(&apart::folder(&game, "anna").join("mods/a.txt"));
+        let _ = launcher.update(Message::Parted("anna".into(), Ok(())));
         assert!(!launcher.shares_mods() && !launcher.parting);
         let annas = launcher.folder_of("anna").unwrap();
         assert!(annas != game && annas.join("mods/a.txt").exists());
