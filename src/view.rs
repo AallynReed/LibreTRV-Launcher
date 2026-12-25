@@ -9,6 +9,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, ContentFit, Element, Length, mouse};
 
+use crate::ahead;
 use crate::app::{Files, Launcher, Message, Move, Place};
 use crate::files;
 use crate::keys::{self, reach};
@@ -340,6 +341,9 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
         Files::Checking => (t!("view.stop"), true, t!("view.checking_the_games_files").into()),
         Files::Lacking(_, lacks) => {
             let size = look::size(lacks.bytes);
+            if lacks.bytes == 0 && app.games.is_empty() {
+                return (t!("view.update"), true, t!("view.the_new_version_is_here").into());
+            }
             if lacks.all {
                 return (t!("view.install"), true, t!("view.to_download", size));
             }
@@ -440,6 +444,19 @@ fn game(app: &Launcher) -> Part<'_> {
         let name = file.rsplit('/').next().unwrap_or_default();
         side = side.push(words(look::short(name, 44), 13.0, look::INK_2));
     }
+    let next = match app.ahead.state {
+        ahead::State::Getting => {
+            let total = app.ahead.progress.total.load(Ordering::Relaxed);
+            let done = look::size(app.ahead.progress.done.load(Ordering::Relaxed));
+            Some(match total {
+                0 => t!("view.looking_at_the_next_version").to_owned(),
+                _ => t!("view.the_next_version_so_far", done, total = look::size(total)),
+            })
+        }
+        ahead::State::Done => Some(t!("view.the_next_version_is_here").to_owned()),
+        ahead::State::Idle | ahead::State::Failed => None,
+    };
+    side = side.push(next.map(|next| words(next, 13.0, look::INK_2)));
     let foot = row![space::horizontal(), link(t!("view.settings"), Message::OpenSettings)];
     side.push(trouble(app, Place::Files))
         .push(help(app))
@@ -540,6 +557,15 @@ fn settings(app: &Launcher) -> Part<'_> {
         reach(tick, true)
     });
     parts = parts.push(discord);
+    let ahead = checkbox(app.settings.ahead)
+        .label(t!("view.download_the_next_version_ahead"))
+        .on_toggle(Message::Ahead)
+        .size(18)
+        .text_size(15)
+        .style(look::check)
+        .font(look::font());
+    let files = app.info.as_ref().is_some_and(|info| info.files.is_some());
+    parts = parts.push(files.then(|| reach(ahead, true)));
     if let Some(server) = &app.server {
         parts = parts
             .push(column![caption(t!("view.server")), words(server.as_str(), 15.0, look::INK)]);

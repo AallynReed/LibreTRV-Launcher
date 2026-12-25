@@ -377,6 +377,7 @@ mod tests {
             account: false,
             theme: None,
             discord_app: None,
+            next_build: None,
             banned_mods: crate::rules::Rules::default(),
         }
     }

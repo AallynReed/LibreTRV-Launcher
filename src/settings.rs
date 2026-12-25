@@ -46,6 +46,8 @@ pub struct Settings {
     pub keep: bool,
     /// Whether Discord shows the server while a game runs (`crate::discord`).
     pub discord: bool,
+    /// Whether the next build is downloaded ahead (`crate::ahead`).
+    pub ahead: bool,
     /// The file was there and neither it nor the copy before it could be read.
     #[serde(skip)]
     pub damaged: bool,
@@ -152,6 +154,7 @@ impl Default for Settings {
             together: Vec::new(),
             keep: true,
             discord: false,
+            ahead: true,
             damaged: false,
         }
     }

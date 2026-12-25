@@ -72,7 +72,8 @@ fn things(game: &Path) -> Result<Vec<Thing>, String> {
             let path = at.join(entry.file_name());
             let depth = path.components().count();
             let accounts = at.starts_with(apart::FOLDERS);
-            let left_out = [Path::new(OWN).join("parts"), Path::new(OWN).join("packs")];
+            let left_out =
+                ["parts", "packs", crate::ahead::NEXT].map(|name| Path::new(OWN).join(name));
             if left_out.contains(&path) || path == Path::new(OWN).join(HALF) {
                 continue;
             }

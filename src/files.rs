@@ -43,7 +43,7 @@ pub struct FileEntry {
     pub packed: Option<u64>,
 }
 
-const PACKED: &str = "packed";
+pub const PACKED: &str = "packed";
 
 impl FileEntry {
     /// The bytes of the compressed copy, when there is one worth fetching.
@@ -434,10 +434,19 @@ pub fn each<'a, T: Sync>(
     items: &'a [T],
     work: impl Fn(&'a T) -> Result<(), String> + Sync,
 ) -> Result<(), String> {
+    each_of(items, WORKERS, work)
+}
+
+/// [`each`], `workers` at a time.
+pub fn each_of<'a, T: Sync>(
+    items: &'a [T],
+    workers: usize,
+    work: impl Fn(&'a T) -> Result<(), String> + Sync,
+) -> Result<(), String> {
     let next = AtomicUsize::new(0);
     let failed = Mutex::new(None);
     std::thread::scope(|scope| {
-        for _ in 0..WORKERS {
+        for _ in 0..workers {
             scope.spawn(|| {
                 while lock(&failed).is_none()
                     && let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed))
@@ -746,27 +755,27 @@ pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
     use std::sync::Arc;
 
     use super::*;
 
-    fn entry(path: &str, body: &[u8]) -> FileEntry {
+    pub fn entry(path: &str, body: &[u8]) -> FileEntry {
         let sha256 = hex(&Sha256::digest(body));
         let size = body.len() as u64;
         FileEntry { path: path.into(), size, sha256, changes: false, packed: None }
     }
 
-    fn gzip(body: &[u8]) -> Vec<u8> {
+    pub fn gzip(body: &[u8]) -> Vec<u8> {
         let mut packer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
         packer.write_all(body).unwrap();
         packer.finish().unwrap()
     }
 
     /// Serves `pages` by the end of their path; the paths asked for.
-    fn pages(pages: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    pub fn pages(pages: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -779,8 +788,8 @@ mod tests {
                 let rest = lines.map_while(Result::ok).take_while(|line| !line.is_empty());
                 let encoded = |line: &String| line.to_lowercase().starts_with("accept-encoding");
                 let encoded = rest.filter(encoded).any(|line| !line.ends_with("identity"));
-                assert!(!encoded, "a file is asked for as it is");
                 let path = first.split(' ').nth(1).unwrap().to_owned();
+                assert!(!encoded || path.starts_with("/builds/"), "asked for as it is");
                 let page = pages.iter().find(|(end, _)| path.ends_with(end));
                 let (status, body) =
                     page.map_or(("404 Not Found", &[][..]), |(_, body)| ("200 OK", body));

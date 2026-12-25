@@ -17,6 +17,7 @@ use ureq::Agent;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::account;
+use crate::ahead::{self, Ahead};
 use crate::assign::{self, Assign, Whose};
 use crate::discord::{self, Discord};
 use crate::files::{self, FileList, Progress};
@@ -126,6 +127,10 @@ pub enum Message {
     Together(String, bool),
     PlayTogether,
     Discord(bool),
+    /// Whether the next build is downloaded ahead.
+    Ahead(bool),
+    /// The download ahead with this progress ended.
+    AheadEnded(Arc<Progress>, Result<(), String>),
     Arrange,
     Arranged(Result<(), String>),
     Shots(shots::Message),
@@ -277,6 +282,7 @@ pub struct Launcher {
     pub banners: VecDeque<Handle>,
     pub files: Files,
     pub progress: Arc<Progress>,
+    pub ahead: Ahead,
     pub name: String,
     /// The name in the form came from the launcher and is not to be read off the screen.
     pub name_hidden: bool,
@@ -397,6 +403,7 @@ impl Launcher {
             banners: VecDeque::new(),
             files: Files::Unknown,
             progress: Arc::default(),
+            ahead: Ahead::default(),
             name: settings.name.clone(),
             name_hidden: !settings.name.is_empty(),
             revealed: BTreeSet::new(),
@@ -453,7 +460,7 @@ impl Launcher {
         let watch = Subscription::run(|| ticks(10_000)).map(|()| Message::Watch);
         let ticks = if self.busy() {
             Subscription::run(|| ticks(100)).map(|()| Message::Tick)
-        } else if !self.games.is_empty() || self.away.values().any(|away| !away.games.is_empty()) {
+        } else if self.plays_any() || self.ahead.state == ahead::State::Getting {
             Subscription::run(|| ticks(1000)).map(|()| Message::Tick)
         } else {
             Subscription::none()
@@ -793,7 +800,7 @@ impl Launcher {
                 let lacks = Lacks {
                     removed: if tidy { files::tidy(&list, &folder) } else { 0 },
                     files: lacking.len(),
-                    bytes: lacking.iter().map(|file| file.cost()).sum(),
+                    bytes: ahead::left(&folder, &lacking),
                     all: lacking.len() == list.files.len(),
                 };
                 Ok((Arc::new(list), lacks))
@@ -829,9 +836,14 @@ impl Launcher {
         self.pace.clear();
         self.files = Files::Fetching;
         let (agent, progress) = (self.agent.clone(), Arc::clone(&self.progress));
+        self.ahead.reset();
+        let lock = Arc::clone(&self.ahead.alone);
         work(move || {
             let fetched =
                 files::missing(&list, &folder, false, &Progress::default()).and_then(|lacking| {
+                    if let Some(_held) = ahead::alone(&lock) {
+                        ahead::take(&folder, &lacking);
+                    }
                     files::fits(&folder, &lacking)?;
                     files::fetch(&agent, &base, &folder, &lacking, &progress)
                 });
@@ -1075,6 +1087,54 @@ impl Launcher {
         self.signing_up && self.asks_name() && self.name.is_empty() && !elsewhere
     }
 
+    /// Whether a game runs, at any server.
+    fn plays_any(&self) -> bool {
+        !self.games.is_empty() || self.away.values().any(|away| !away.games.is_empty())
+    }
+
+    /// The next build to download ahead, once the game is whole.
+    fn next_build(&self) -> Option<ahead::Job> {
+        let info = self.info.as_ref().filter(|_| matches!(self.files, Files::Ready))?;
+        let build = info.next_build.clone().filter(|build| *build != info.build)?;
+        Some(ahead::Job { base: info.files.clone()?, folder: self.folder(), build })
+    }
+
+    /// Downloads the next build while no game runs and nothing else is under way.
+    fn go_ahead(&mut self) -> Task<Message> {
+        let quiet = !self.plays_any() && !self.signing_in && !self.updating;
+        let job = self.next_build().filter(|_| quiet && self.settings.ahead);
+        let Some(job) = job else {
+            if self.ahead.state == ahead::State::Getting {
+                self.ahead.stop();
+            }
+            return Task::none();
+        };
+        if !self.ahead.begin(job.clone()) {
+            return Task::none();
+        }
+        self.say(&format!("Build {} is downloaded ahead.", job.build));
+        let (agent, lock) = (self.agent.clone(), Arc::clone(&self.ahead.alone));
+        let progress = Arc::clone(&self.ahead.progress);
+        work(move || {
+            let done = ahead::run(&agent, &job, &lock, &progress);
+            Message::AheadEnded(progress, done)
+        })
+    }
+
+    /// Removes what was downloaded ahead and is not wanted any more.
+    fn drop_ahead(&mut self) {
+        self.ahead.reset();
+        let (folder, lock) = (self.folder(), Arc::clone(&self.ahead.alone));
+        let (begun, before) = (Arc::clone(&self.ahead.begun), self.ahead.begun());
+        std::thread::spawn(move || {
+            let held = ahead::alone(&lock);
+            // It may be wanted again by now.
+            if held.is_some() && begun.load(Ordering::Relaxed) == before {
+                ahead::clear(&folder);
+            }
+        });
+    }
+
     pub fn plays(&self, name: &str) -> bool {
         self.games.iter().any(|game| game.name == name)
     }
@@ -1267,6 +1327,7 @@ impl Launcher {
         let theme = self.info.as_ref().and_then(|info| info.theme.clone());
         let task = self.act(message);
         let task = Task::batch([task, self.play_next()]);
+        let task = Task::batch([task, self.go_ahead()]);
         self.discord.show(self.status());
         let named = self.info.as_ref().and_then(|info| info.theme.clone());
         if named != theme {
@@ -1472,6 +1533,20 @@ impl Launcher {
                 self.settings.discord = on;
                 self.save();
             }
+            Message::Ahead(on) => {
+                self.settings.ahead = on;
+                self.save();
+                if !on {
+                    self.drop_ahead();
+                }
+            }
+            Message::AheadEnded(progress, done) => match self.ahead.ended(&progress, done) {
+                Some(why) => self.say(&format!("The next build is not downloaded ahead. {why}")),
+                None if self.ahead.state == ahead::State::Done => {
+                    self.say("The next build is there.");
+                }
+                None => {}
+            },
             Message::Keep(keep) => {
                 self.settings.keep = keep;
                 self.save();
@@ -1752,6 +1827,9 @@ impl Launcher {
                     self.say(&format!("{} files of an earlier build removed.", lacks.removed));
                 }
                 self.files = Files::Ready;
+                if self.next_build().is_none() {
+                    self.drop_ahead();
+                }
             }
             Message::Checked(Ok((list, lacks))) => {
                 self.say(&format!("{} files to download.", lacks.files));
@@ -1837,8 +1915,11 @@ impl Launcher {
         self.trouble = None;
         self.progress = Arc::default();
         self.files = Files::Moving;
+        self.ahead.reset();
         let (from, progress) = (self.folder(), Arc::clone(&self.progress));
+        let lock = Arc::clone(&self.ahead.alone);
         work(move || {
+            let _held = ahead::alone(&lock);
             let done = moving::run(&from, &to, &progress);
             Message::Moved(from, to, done)
         })
@@ -2222,6 +2303,7 @@ impl Launcher {
 impl Drop for Launcher {
     fn drop(&mut self) {
         self.progress.stop.store(true, Ordering::Relaxed);
+        self.ahead.stop();
         self.password.zeroize();
     }
 }
@@ -2828,6 +2910,60 @@ pub mod tests {
         let _ = launcher.update(Message::PlayBare("bert".into()));
         assert!(!launcher.checking_mods);
         assert_eq!(launcher.games.len(), 2);
+    }
+
+    #[test]
+    fn the_next_build_is_fetched_only_in_peace() {
+        use ahead::State;
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        let next = |launcher: &mut Launcher, build: Option<&str>| {
+            launcher.info.as_mut().unwrap().next_build = build.map(str::to_owned);
+            let _ = launcher.update(Message::Shade(Shade::Dark));
+        };
+        next(&mut launcher, Some("Y"));
+        assert!(launcher.ahead.state == State::Idle, "the server hands out no files");
+        launcher.info.as_mut().unwrap().files = Some("http://127.0.0.1:1".into());
+        next(&mut launcher, Some("X"));
+        assert!(launcher.ahead.state == State::Idle, "it is the build played now");
+        launcher.games.push(Game::running("anna"));
+        next(&mut launcher, Some("Y"));
+        assert!(launcher.ahead.state == State::Idle, "a game runs");
+        launcher.games.clear();
+        next(&mut launcher, Some("Y"));
+        assert!(launcher.ahead.state == State::Getting);
+
+        let progress = Arc::clone(&launcher.ahead.progress);
+        look_at(&mut launcher, "ahead-looking", "main");
+        progress.total.store(900_000_000, Ordering::Relaxed);
+        progress.done.store(120_000_000, Ordering::Relaxed);
+        look_at(&mut launcher, "ahead-getting", "main");
+        launcher.games.push(Game::running("anna"));
+        let _ = launcher.update(Message::Tick);
+        assert!(progress.stopped() && launcher.ahead.state == State::Idle);
+        launcher.games.clear();
+        let _ = launcher.update(Message::Tick);
+        assert!(launcher.ahead.state == State::Getting);
+
+        let progress = Arc::clone(&launcher.ahead.progress);
+        let _ = launcher.update(Message::AheadEnded(progress, Ok(())));
+        assert!(launcher.ahead.state == State::Done);
+        look_at(&mut launcher, "ahead-done", "main");
+        launcher.settings_open = true;
+        let label = "Download the next version of the game while you are not playing";
+        press(&mut launcher, label, "ahead-off");
+        assert!(launcher.ahead.state == State::Idle && !Settings::load(own.path()).ahead);
+        press(&mut launcher, label, "ahead-on");
+        assert!(launcher.ahead.state == State::Getting);
+        launcher.settings_open = false;
+
+        let list = Arc::new(FileList { build: "Y".into(), files: Vec::new() });
+        let lacks = Lacks { files: 3, ..Lacks::default() };
+        launcher.info.as_mut().unwrap().build = "Y".into();
+        let _ = launcher.update(Message::Checked(Ok((list, lacks))));
+        assert!(launcher.ahead.state == State::Idle);
+        let mut window = iced_test::simulator(view::view(&launcher));
+        assert!(window.find("The new version of the game is already downloaded.").is_ok());
     }
 
     #[test]

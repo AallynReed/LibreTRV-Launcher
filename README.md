@@ -15,6 +15,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - It keeps itself up to date from the server that it opens, at each start, and takes only updates signed with the key it was built with.
 - While it is open it asks the server every 10 minutes for a new build, notice or launcher, and says so without touching a running game.
 - An installed game can be played while the host of its files is down.
+- It downloads what is new in the next build while no game runs, when the server names one with `next_build`. The game stays as it is until the server moves to that build. Settings can turn this off.
 - It downloads the compressed copy of a file when the host has one, and checks what it unpacks against the file's SHA-256.
 - The Home tab shows the players online, the bonus, what is on and comes next, the last contest winners and the notice, for a server with an `api`. A part that is off there is left out, and nothing about you is sent.
 - The Mods tab lists the mods in the game folder, turns them on and off, updates and removes them, and installs more, modpacks included, from the Mods hub and Trovesaurus. It uses the library of [Better Trove Tools](https://github.com/AallynReed/BetterTroveTools).
@@ -69,6 +70,8 @@ LibreTRV's `trvd` answers the first five, and its `trv-cdn` makes the lists of t
 An optional `api` in `launcher.json` is the `https://` address that `/api/v1/` of the server's public API follows: `"api": "https://trv.example.org"`. Without it there is no Home tab.
 
 An optional `discord_app` in `launcher.json` is the id of a Discord application, as text: `"discord_app": "123456789012345678"`. Discord shows that application's name and picture beside the status.
+
+An optional `next_build` in `launcher.json` is the build that the server moves to, as text: `"next_build": "LIVE-2"`. Its list has to be on the host of the files already.
 
 `launcher.json` can name mods that nobody may play with, at most 2000, in a file of up to 1 MiB:
 
