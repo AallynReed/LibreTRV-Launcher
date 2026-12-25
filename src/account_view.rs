@@ -209,15 +209,15 @@ fn sections<'a>(app: &'a Launcher, info: &ServerInfo, of: &'a str, about: &'a Ab
             Some(devices) => signed_in(page, devices),
             None => logins(page, about),
         })
-        .push(name(page, about, in_game))
+        .push(about.has("name_change").then(|| name(page, about, in_game)))
         .push(new_password(page))
         .push(about.two_factor_on.then(|| two_factor(page, about)))
         .push((about.mails || about.email.is_some()).then(|| email(page, about)))
         .push(about.public_profile.map(|public| privacy(page, public, about.off_boards)))
         .push(apps(page, about))
         .push(about.history.as_deref().map(history))
-        .push(data(page))
-        .push(delete(page, about))
+        .push(about.has("data_download").then(|| data(page)))
+        .push(about.has("account_deletion").then(|| delete(page, about)))
         .push(foot(info, about))
         .spacing(10)
         .padding(iced::Padding::from([4, 4]).right(18));

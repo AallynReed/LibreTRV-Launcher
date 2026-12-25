@@ -218,6 +218,15 @@ pub struct About {
     pub devices: Option<Vec<Device>>,
     /// The newest first; an older server does not say.
     pub history: Option<Vec<Happening>>,
+    /// What the server has switched on; an older server does not say.
+    pub features: Option<Vec<String>>,
+}
+
+impl About {
+    /// Whether the server has `feature` on.
+    pub fn has(&self, feature: &str) -> bool {
+        self.features.as_ref().is_none_or(|on| on.iter().any(|name| name == feature))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

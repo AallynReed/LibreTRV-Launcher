@@ -3695,6 +3695,22 @@ pub mod tests {
         {"at": 1750000000, "what": "sign_up", "says": "Your account was made."}]"#;
 
     #[test]
+    fn what_a_server_switched_off_is_not_shown() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = page_ready(own.path());
+        let sees = |launcher: &Launcher, words: &str| {
+            let mut window = iced_test::simulator(view::view(launcher));
+            window.find(words).is_ok()
+        };
+        let parts = ["Change name", "Your data", "Delete account"];
+        opened(&mut launcher, "");
+        assert!(parts.iter().all(|part| sees(&launcher, part)), "an older server");
+        opened(&mut launcher, r#","features":["data_download"]"#);
+        assert_eq!(parts.map(|part| sees(&launcher, part)), [false, true, false]);
+        assert!(sees(&launcher, "Password"));
+    }
+
+    #[test]
     fn devices_are_signed_out_one_by_one() {
         use account::{Act, Message as Do};
         let own = tempfile::tempdir().unwrap();
