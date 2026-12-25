@@ -1,0 +1,247 @@
+//! The window: the banner, the server's notice, and under them the sign-in and the main button.
+
+use std::sync::atomic::Ordering;
+
+use iced::widget::{
+    Column, button, center, checkbox, column, container, image, mouse_area, opaque, progress_bar,
+    row, space, stack, text_input,
+};
+use iced::{Alignment, Color, ContentFit, Element, Length, mouse};
+
+use crate::VERSION;
+use crate::app::{Files, Launcher, Message, Place};
+use crate::look::{self, strong, words};
+
+type Part<'a> = Element<'a, Message>;
+
+/// The height of the part under the banner.
+const BELOW: f32 = 276.0;
+
+pub fn view(app: &Launcher) -> Part<'_> {
+    let below = if app.server.is_none() {
+        address(app)
+    } else {
+        let sides = row![
+            container(sign_in(app)).width(Length::Fill),
+            container(game(app)).width(Length::Fixed(360.0)),
+        ];
+        sides.spacing(40).into()
+    };
+    let notice = app.info.as_ref().and_then(|info| info.notice.as_deref());
+    let strip = || {
+        let words = words(notice?, 14.0, look::INK);
+        let strip = container(words).padding([10, 28]).width(Length::Fill);
+        Some(strip.style(look::filled(look::LIT)))
+    };
+    let below = container(below).padding([22, 28]).width(Length::Fill).height(BELOW);
+    let below = below.style(look::filled(look::GROUND));
+    // The software renderer draws a covering picture past its place, so the rest lies over it.
+    let under = column![banner(app)].push(strip()).push(space().height(BELOW));
+    let over = column![space::vertical()].push(strip()).push(below);
+    let page = stack![under, over];
+    if app.settings_open { stack![page, settings(app)].into() } else { page.into() }
+}
+
+fn banner(app: &Launcher) -> Part<'_> {
+    let board: Part = match &app.banner {
+        Some(picture) => {
+            let picture = image(picture.clone())
+                .content_fit(ContentFit::Cover)
+                .width(Length::Fill)
+                .height(Length::Fill);
+            picture.into()
+        }
+        None => {
+            let name = app.info.as_ref().map_or("LibreTRV", |info| &info.name);
+            center(strong(name, 44.0)).style(look::filled(look::BOARD)).into()
+        }
+    };
+    match app.info.as_ref().and_then(|info| info.banner_link.clone()) {
+        Some(link) => mouse_area(board)
+            .on_press(Message::Open(link))
+            .interaction(mouse::Interaction::Pointer)
+            .into(),
+        None => board,
+    }
+}
+
+fn trouble(app: &Launcher, place: Place) -> Option<Part<'_>> {
+    let (at, why) = app.trouble.as_ref()?;
+    (*at == place).then(|| words(why.as_str(), 14.0, look::BAD).into())
+}
+
+fn plain(label: &str, press: Option<Message>) -> Part<'_> {
+    button(iced::widget::text(label).size(15))
+        .padding([8, 16])
+        .style(look::plain_button)
+        .on_press_maybe(press)
+        .into()
+}
+
+fn link(label: &str, press: Message) -> Part<'_> {
+    button(iced::widget::text(label).size(15))
+        .padding([8, 0])
+        .style(look::link)
+        .on_press(press)
+        .into()
+}
+
+fn address(app: &Launcher) -> Part<'_> {
+    let field = text_input("login.example.org", &app.typed_server)
+        .id("server")
+        .on_input(Message::ServerTyped)
+        .on_submit(Message::Connect)
+        .padding([9, 12])
+        .size(15)
+        .style(look::field)
+        .width(Length::Fixed(360.0));
+    column![
+        strong("Which server?", 20.0),
+        words("Type the address that the server's admin gave you.", 15.0, look::INK_2),
+        row![field, plain("Connect", Some(Message::Connect))].spacing(10),
+    ]
+    .push(trouble(app, Place::Server))
+    .spacing(10)
+    .into()
+}
+
+fn sign_in(app: &Launcher) -> Part<'_> {
+    if app.signed_in() {
+        return column![
+            words("Signed in as", 13.0, look::INK_2),
+            strong(app.player(), 24.0),
+            link("Sign out", Message::SignOut),
+        ]
+        .push(trouble(app, Place::SignIn))
+        .spacing(4)
+        .into();
+    }
+    if app.signing_in && app.password.is_empty() {
+        return words(format!("Signing in as {}.", app.player()), 15.0, look::INK_2).into();
+    }
+    let ready = app.info.is_some() && !app.signing_in;
+    let field = |id: &'static str, value: &str, typed: fn(String) -> Message| {
+        text_input("", value)
+            .id(id)
+            .on_input_maybe(ready.then_some(typed))
+            .on_submit(Message::SignIn)
+            .secure(id == "password")
+            .padding([8, 12])
+            .size(15)
+            .style(look::field)
+            .width(Length::Fixed(320.0))
+    };
+    let label = if app.signing_in { "Signing in" } else { "Sign in" };
+    let press = (ready && app.typed_both()).then_some(Message::SignIn);
+    let keep = checkbox(app.settings.keep)
+        .label("Keep me signed in")
+        .on_toggle(Message::Keep)
+        .size(18)
+        .text_size(14)
+        .style(look::check);
+    let mut buttons = row![plain(label, press)].spacing(18).align_y(Alignment::Center);
+    if let Some(page) = app.info.as_ref().and_then(|info| info.sign_up.clone()) {
+        buttons = buttons.push(link("Create an account", Message::Open(page)));
+    }
+    let name = field("name", &app.name, Message::NameTyped);
+    let password = field("password", &app.password, Message::PasswordTyped);
+    let form: Column<Message> = column![
+        column![words("Login name", 13.0, look::INK_2), name].spacing(3),
+        column![words("Password", 13.0, look::INK_2), password].spacing(3),
+    ];
+    match trouble(app, Place::SignIn) {
+        Some(why) => form.push(why).push(buttons),
+        None => form.push(keep).push(buttons),
+    }
+    .spacing(10)
+    .into()
+}
+
+/// The main button's words, whether it can be pressed, and the line under it.
+fn state(app: &Launcher) -> (&'static str, bool, String) {
+    if app.asking {
+        return ("Play", false, "Asking the server.".into());
+    }
+    if app.info.is_none() {
+        return ("Try again", true, String::new());
+    }
+    if app.game.is_some() {
+        return ("Playing", false, "The game is running.".into());
+    }
+    match &app.files {
+        Files::Unknown => ("Check again", true, String::new()),
+        Files::Checking => ("Play", false, "Checking the game's files.".into()),
+        Files::Lacking(_, lacks) => {
+            let size = look::size(lacks.bytes);
+            if lacks.all {
+                return ("Install", true, format!("{size} to download."));
+            }
+            let files = if lacks.files == 1 { "file" } else { "files" };
+            ("Update", true, format!("{} {files} to download, {size}.", lacks.files))
+        }
+        Files::Fetching => {
+            let done = look::size(app.progress.done.load(Ordering::Relaxed));
+            let total = look::size(app.progress.total.load(Ordering::Relaxed));
+            ("Stop", true, format!("Downloading, {done} of {total}."))
+        }
+        Files::Ready if app.signing_in => ("Play", false, "Signing in.".into()),
+        Files::Ready if app.signed_in() => ("Play", true, "Ready.".into()),
+        Files::Ready => ("Play", app.typed_both(), "Sign in to play.".into()),
+    }
+}
+
+fn game(app: &Launcher) -> Part<'_> {
+    let (label, enabled, under) = state(app);
+    let main = button(center(strong(label, 21.0)))
+        .width(Length::Fill)
+        .height(Length::Fixed(60.0))
+        .padding(0)
+        .style(look::main_button)
+        .on_press_maybe(enabled.then_some(Message::Main));
+    let mut side = column![main].spacing(10).height(Length::Fill);
+    if app.busy() {
+        let done = app.progress.done.load(Ordering::Relaxed) as f32;
+        let total = app.progress.total.load(Ordering::Relaxed).max(1) as f32;
+        side = side.push(progress_bar(0.0..=total, done).girth(8).style(look::bar));
+    }
+    if !under.is_empty() {
+        side = side.push(words(under, 15.0, look::INK_2));
+    }
+    let foot = row![space::horizontal(), link("Settings", Message::OpenSettings)];
+    side.push(trouble(app, Place::Files))
+        .push(trouble(app, Place::Server))
+        .push(space::vertical())
+        .push(foot)
+        .into()
+}
+
+fn settings(app: &Launcher) -> Part<'_> {
+    let free = !app.busy() && app.game.is_none();
+    let choose = plain("Choose another folder", free.then_some(Message::ChooseFolder));
+    let check = free && app.info.is_some();
+    let check = plain("Check every file", check.then_some(Message::CheckAll));
+    let caption = |text| words(text, 13.0, look::INK_2);
+    let mut card = column![
+        strong("Settings", 20.0),
+        column![caption("Game folder"), words(app.folder().display().to_string(), 15.0, look::INK)],
+        row![choose, check].spacing(10),
+    ]
+    .push(trouble(app, Place::Files))
+    .spacing(14);
+    if let Some(server) = &app.server {
+        card = card.push(column![caption("Server"), words(server.as_str(), 15.0, look::INK)]);
+        if app.settings.server == app.server {
+            card = card.push(plain("Use another server", free.then_some(Message::LeaveServer)));
+        }
+    }
+    let foot = row![
+        words(format!("Version {VERSION}"), 13.0, look::INK_2),
+        space::horizontal(),
+        plain("Close", Some(Message::CloseSettings)),
+    ];
+    card = card.push(foot.align_y(Alignment::Center));
+    let card = container(card).padding(24).width(Length::Fixed(500.0)).style(look::dialog);
+    let dim = Color { a: 0.65, ..Color::BLACK };
+    let behind = center(opaque(card)).style(look::filled(dim));
+    opaque(mouse_area(behind).on_press(Message::CloseSettings))
+}

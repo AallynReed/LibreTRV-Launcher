@@ -1,0 +1,180 @@
+//! What the launcher learns from the server: `launcher.json` at the address in the server file.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use ureq::Agent;
+
+const INFO_MAX: u64 = 64 * 1024;
+const PICTURE_MAX: u64 = 8 * 1024 * 1024;
+
+/// `launcher.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo {
+    /// The server's name, the window's title.
+    pub name: String,
+    /// The address of the login site, the game's `[Auth] ServerAddress`.
+    pub login: String,
+    /// `host:port` of the game server, the game's `[AuthServer] Address`.
+    pub game: String,
+    /// The public key of the key exchange, as PEM.
+    #[serde(default)]
+    pub public_key: Option<String>,
+    /// Where the game files are served.
+    #[serde(default)]
+    pub files: Option<String>,
+    /// The build that the server plays.
+    pub build: String,
+    #[serde(default)]
+    pub notice: Option<String>,
+    #[serde(default)]
+    pub banner: Option<String>,
+    /// The page that the banner opens.
+    #[serde(default)]
+    pub banner_link: Option<String>,
+    /// The page to make an account at, when the server takes sign-ups there.
+    #[serde(default)]
+    pub sign_up: Option<String>,
+}
+
+impl ServerInfo {
+    /// Refuses values that would reach the game's command line as more than one setting, and
+    /// addresses that are not HTTPS.
+    fn check(self) -> Result<Self, String> {
+        let one_line = |value: &str| !value.is_empty() && !value.contains(['"', '\r', '\n', '\0']);
+        if !one_line(&self.game) || !one_line(&self.build) || self.build.contains(['/', '\\']) {
+            return Err("The server sent details that this launcher cannot use.".into());
+        }
+        secure(&self.login)?;
+        let others = [&self.files, &self.banner, &self.banner_link, &self.sign_up];
+        for url in others.into_iter().flatten() {
+            secure(url)?;
+        }
+        Ok(self)
+    }
+}
+
+/// `url` when it is HTTPS, or HTTP to this PC.
+pub fn secure(url: &str) -> Result<&str, String> {
+    let local = |rest: &str| {
+        let host = rest.split(['/', ':']).next().unwrap_or_default();
+        matches!(host, "localhost" | "127.0.0.1")
+    };
+    let clean = !url.contains(|c: char| c.is_control() || c.is_whitespace() || c == '"');
+    let fits = match url.split_once("://") {
+        Some(("https", rest)) => !rest.is_empty(),
+        Some(("http", rest)) => local(rest),
+        _ => false,
+    };
+    if clean && fits { Ok(url) } else { Err(format!("\"{url}\" is not an https address.")) }
+}
+
+/// The address typed or kept in the server file, with `https://` put in front when it has no
+/// scheme.
+pub fn address(typed: &str) -> Result<String, String> {
+    let typed = typed.trim().trim_end_matches('/');
+    let url = if typed.contains("://") { typed.to_owned() } else { format!("https://{typed}") };
+    secure(&url).map(str::to_owned)
+}
+
+/// The client for everything the launcher asks for. It follows no redirect, so a password goes to
+/// the address in the server file alone.
+pub fn agent() -> Agent {
+    Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .user_agent(concat!("LibreTRV-Launcher/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
+}
+
+pub fn info(agent: &Agent, server: &str) -> Result<ServerInfo, String> {
+    let bytes = get(agent, &format!("{server}/launcher.json"), INFO_MAX)?;
+    let info: ServerInfo = serde_json::from_slice(&bytes)
+        .map_err(|_| "The address answered, but not as a LibreTRV server.".to_owned())?;
+    info.check()
+}
+
+pub fn picture(agent: &Agent, url: &str) -> Result<Vec<u8>, String> {
+    get(agent, url, PICTURE_MAX)
+}
+
+pub fn get(agent: &Agent, url: &str, most: u64) -> Result<Vec<u8>, String> {
+    let mut answer = agent.get(url).call().map_err(|error| unreachable(&error))?;
+    if answer.status() != 200 {
+        return Err(format!("The server answered with error {}.", answer.status().as_u16()));
+    }
+    let body = answer.body_mut().with_config().limit(most);
+    body.read_to_vec().map_err(|error| unreachable(&error))
+}
+
+pub fn unreachable(error: &ureq::Error) -> String {
+    use ureq::Error::{ConnectionFailed, HostNotFound, Io, Timeout};
+    match error {
+        Io(_) | Timeout(_) | HostNotFound | ConnectionFailed => {
+            "The server cannot be reached. Check your connection, or try again later.".to_owned()
+        }
+        other => format!("The server cannot be reached: {other}."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> ServerInfo {
+        ServerInfo {
+            name: "Example".into(),
+            login: "https://login.example.org".into(),
+            game: "play.example.org:37000".into(),
+            public_key: None,
+            files: Some("https://files.example.org".into()),
+            build: "STABLE-1-2-A-3".into(),
+            notice: None,
+            banner: None,
+            banner_link: None,
+            sign_up: None,
+        }
+    }
+
+    #[test]
+    fn takes_https_and_this_pc_alone() {
+        for good in ["https://example.org", "http://127.0.0.1:8791/x", "http://localhost"] {
+            assert!(secure(good).is_ok(), "{good}");
+        }
+        let bad = [
+            "http://example.org",
+            "http://localhost.example.org",
+            "https://",
+            "file:///c:/x",
+            "https://a b",
+            "https://a\"b",
+            "example.org",
+            "",
+        ];
+        for bad in bad {
+            assert!(secure(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn typed_addresses_get_a_scheme() {
+        assert_eq!(address(" example.org/ ").unwrap(), "https://example.org");
+        assert_eq!(address("https://example.org").unwrap(), "https://example.org");
+        assert!(address("http://example.org").is_err());
+        assert!(address("").is_err());
+    }
+
+    #[test]
+    fn refuses_details_that_smuggle_a_setting() {
+        assert!(sample().check().is_ok());
+        let quoted = ServerInfo { game: "a:1\" -C \"[X] y = z".into(), ..sample() };
+        assert!(quoted.check().is_err());
+        let climbing = ServerInfo { build: "../x".into(), ..sample() };
+        assert!(climbing.check().is_err());
+        let plain = ServerInfo { files: Some("http://example.org".into()), ..sample() };
+        assert!(plain.check().is_err());
+    }
+}
