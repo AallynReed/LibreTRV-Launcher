@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 btt-core = { git = "https://github.com/AallynReed/BetterTroveTools", rev = "1191b829a", default-features = false, features = ["mod_manager"] }
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 ed25519-dalek = { version = "3.0.0", default-features = false }
 iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "thread-pool", "crisp", "image-without-codecs", "advanced"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }

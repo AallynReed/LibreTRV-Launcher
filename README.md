@@ -19,6 +19,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - An account can have mods of its own, or play with the shared ones.
 - Mod files of your own (`.tmod`, `.zip`, and `.tpack` modpacks) can be added, and each goes to the accounts you pick.
 - Only one launcher runs at a time: starting it again shows the one that is open.
+- "Copy details" in Settings copies the versions, the game folder, the number of mods and the last errors for a help request, without login names. The errors come from its log, `%LOCALAPPDATA%\LibreTRV\launcher.log`, which stays on your PC.
 - Your password is never saved. "Keep me signed in" keeps a token per account from the server in Windows' Credential Manager, and "Sign out" removes it.
 
 ## Which server it opens

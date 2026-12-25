@@ -2024,6 +2024,7 @@ name = "libretrv-launcher"
 version = "2026.12.8-alpha"
 dependencies = [
  "btt-core",
+ "chrono",
  "ed25519-dalek",
  "iced",
  "iced_test",

@@ -6,6 +6,7 @@ mod assign;
 mod files;
 mod install;
 mod kept;
+mod log;
 mod look;
 mod mods;
 mod mods_view;
@@ -19,6 +20,7 @@ mod view;
 pub const VERSION: &str = "2026.12.08a";
 
 fn main() -> iced::Result {
+    log_panics();
     if install::settle() {
         return Ok(());
     }
@@ -27,6 +29,7 @@ fn main() -> iced::Result {
         Ok(Some(alone)) => alone,
         Ok(None) => return Ok(()),
         Err(why) => {
+            log::Log::new(&settings::own_folder()).error(&why, &[]);
             let told =
                 rfd::MessageDialog::new().set_title("LibreTRV Launcher").set_description(why);
             told.set_level(rfd::MessageLevel::Error).show();
@@ -34,4 +37,12 @@ fn main() -> iced::Result {
         }
     };
     app::run()
+}
+
+fn log_panics() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        log::Log::new(&settings::own_folder()).error(&format!("The launcher broke: {panic}"), &[]);
+        before(panic);
+    }));
 }

@@ -347,6 +347,14 @@ fn settings(app: &Launcher) -> Part<'_> {
             card = card.push(plain("Use another server", free.then_some(Message::LeaveServer)));
         }
     }
+    let said = if app.copied {
+        "The details are copied. Paste them where you ask for help."
+    } else {
+        "Version, folder and last errors, without your login names, for a help request."
+    };
+    let copy = plain("Copy details", Some(Message::CopyDetails));
+    let said = words(said, 13.0, look::INK_2).width(Length::Fill);
+    card = card.push(row![copy, said].spacing(14).align_y(Alignment::Center));
     let foot = row![
         words(format!("Version {VERSION}"), 13.0, look::INK_2),
         space::horizontal(),

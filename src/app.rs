@@ -16,11 +16,12 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::assign::{self, Assign, Whose};
 use crate::files::{self, FileList, Progress};
+use crate::log::{self, Log};
 use crate::mods::{self, Mods};
 use crate::play::{self, Game, Refused, SignedIn};
 use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings};
-use crate::{apart, kept, look, one, update, view};
+use crate::{VERSION, apart, kept, look, one, update, view};
 
 /// A sign-in is good for 12 hours on the server; the launcher asks again a little before.
 const SIGN_IN_LASTS: Duration = Duration::from_secs(11 * 3600);
@@ -91,6 +92,7 @@ pub enum Message {
     ChooseFolder,
     CheckAll,
     Open(String),
+    CopyDetails,
     Tick,
     Key(keyboard::Event),
 
@@ -137,6 +139,7 @@ struct Session {
 pub struct Launcher {
     agent: Agent,
     own: PathBuf,
+    log: Log,
     pub settings: Settings,
     pub server: Option<String>,
     pub typed_server: String,
@@ -178,6 +181,8 @@ pub struct Launcher {
     /// What went wrong last, and where the window shows it.
     pub trouble: Option<(Place, String)>,
     pub settings_open: bool,
+    /// The details for a help request were just copied.
+    pub copied: bool,
     pub mods_open: bool,
     pub mods: Mods,
     /// The account whose mods the Mods tab shows; none for the shared ones.
@@ -193,10 +198,12 @@ impl Launcher {
         play::sweep(&own);
         update::sweep();
         let mut launcher = Self::new(own);
+        launcher.say(&format!("Launcher {VERSION} started."));
         let task = launcher.ask_server();
         if launcher.settings.damaged {
             let why = "The launcher's settings were damaged, so it starts with new ones. Choose your game folder in Settings again.";
             launcher.trouble = Some((Place::Files, why.into()));
+            launcher.log.error(why, &[]);
         }
         (launcher, task)
     }
@@ -231,11 +238,13 @@ impl Launcher {
             pace: VecDeque::new(),
             trouble: None,
             settings_open: false,
+            copied: false,
             mods_open: false,
             mods: Mods::new(),
             mods_of: None,
             assign: None,
             parting: false,
+            log: Log::new(&own),
             own,
             settings,
         }
@@ -672,6 +681,7 @@ impl Launcher {
                 self.crashed = None;
                 self.games.push(game);
                 play::remember(&self.own, &self.games);
+                self.say("A game started.");
                 if self.accounts().len() > 1 {
                     return Task::none();
                 }
@@ -721,6 +731,65 @@ impl Launcher {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let before = (self.trouble.clone(), self.mods.trouble.clone());
+        let task = self.act(message);
+        let now = self.trouble.as_ref().filter(|_| self.trouble != before.0);
+        let mods = self.mods.trouble.as_ref().filter(|_| self.mods.trouble != before.1);
+        for why in now.map(|(_, why)| why).into_iter().chain(mods) {
+            self.log.error(why, &self.login_names());
+        }
+        task
+    }
+
+    /// Every login name that the launcher knows, to keep them out of the log.
+    fn login_names(&self) -> Vec<&str> {
+        let kept = self.settings.accounts.iter().chain(&self.settings.own_mods);
+        let mut names: Vec<&str> = kept.map(|account| account.name.as_str()).collect();
+        names.extend(self.accounts());
+        names.extend([self.settings.name.as_str(), self.name.trim()]);
+        names
+    }
+
+    fn say(&self, words: &str) {
+        self.log.say(words, &self.login_names());
+    }
+
+    /// What a help request needs to know, without login names.
+    fn details(&self) -> String {
+        let game = self.folder();
+        let list = std::fs::read_dir(game.join("mods")).into_iter().flatten().flatten();
+        let mods: Vec<PathBuf> =
+            list.map(|entry| entry.path()).filter(|file| assign::name(file).is_some()).collect();
+        let off = mods.iter().filter(|file| file.extension().is_some_and(|end| end == "disabled"));
+        let off = off.count();
+        let own = self.accounts().into_iter().filter(|name| self.has_own_mods(name)).count();
+        let state = match &self.files {
+            Files::Unknown => "not checked",
+            Files::Checking => "being checked",
+            Files::Lacking(_, lacks) if lacks.all => "not installed",
+            Files::Lacking(..) => "needs an update",
+            Files::Fetching => "downloading",
+            Files::Ready => "ready",
+        };
+        let windows = sysinfo::System::long_os_version().unwrap_or_else(|_| "unknown".into());
+        let kernel = sysinfo::System::kernel_version().unwrap_or_default();
+        let build = self.info.as_ref().map_or("unknown", |info| info.build.as_str());
+        let mut text = format!(
+            "LibreTRV Launcher {VERSION}\nWindows: {windows} ({kernel})\nGame build: {build}, {state}\n\
+             Folder: {}\nMods: {} on, {off} off, {own} accounts with mods of their own\n",
+            game.display(),
+            mods.len() - off,
+        );
+        let errors = self.log.errors();
+        text.push_str(if errors.is_empty() { "No errors.\n" } else { "Last errors:\n" });
+        for error in errors {
+            text.push_str(&error);
+            text.push('\n');
+        }
+        log::clean(&text, &self.login_names())
+    }
+
+    fn act(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::ServerTyped(typed) => self.typed_server = typed,
             Message::Connect => match server::address(&self.typed_server) {
@@ -859,7 +928,11 @@ impl Launcher {
             }
             Message::Mods(message) => return self.mods.update(message),
             Message::OpenSettings => self.settings_open = true,
-            Message::CloseSettings => self.settings_open = false,
+            Message::CloseSettings => self.close_settings(),
+            Message::CopyDetails => {
+                self.copied = true;
+                return iced::clipboard::write(self.details());
+            }
             Message::ChooseFolder => {
                 let start = self.folder();
                 return work(move || {
@@ -881,7 +954,10 @@ impl Launcher {
             Message::Banners(pictures) => self.banners = pictures.into(),
             Message::NextBanner => self.banners.rotate_left(1.min(self.banners.len())),
             Message::Checked(Ok((_, lacks))) if lacks.files == 0 => self.files = Files::Ready,
-            Message::Checked(Ok((list, lacks))) => self.files = Files::Lacking(list, lacks),
+            Message::Checked(Ok((list, lacks))) => {
+                self.say(&format!("{} files to download.", lacks.files));
+                self.files = Files::Lacking(list, lacks);
+            }
             Message::Checked(Err(why)) => {
                 self.files = Files::Unknown;
                 if why == files::STOPPED {
@@ -889,7 +965,10 @@ impl Launcher {
                 }
                 return self.fail(Place::Files, why);
             }
-            Message::Fetched(Ok(())) => return self.check(false),
+            Message::Fetched(Ok(())) => {
+                self.say("The download is done.");
+                return self.check(false);
+            }
             Message::Fetched(Err(why)) => {
                 let check = self.check(false);
                 if why != files::STOPPED {
@@ -914,6 +993,11 @@ impl Launcher {
             }
         }
         Task::none()
+    }
+
+    fn close_settings(&mut self) {
+        self.settings_open = false;
+        self.copied = false;
     }
 
     fn mail_again(&mut self) -> Task<Message> {
@@ -978,6 +1062,7 @@ impl Launcher {
                 Message::Banners(pictures.iter().filter_map(|bytes| look::picture(bytes)).collect())
             })
         });
+        self.say(&format!("{} plays build {}.", info.name, info.build));
         self.info = Some(info);
         let (server, name) = (self.server.clone().unwrap_or_default(), self.settings.name.clone());
         if kept::adopt(&server, &name) {
@@ -1073,6 +1158,7 @@ impl Launcher {
             return Task::none();
         }
         play::remember(&self.own, &self.games);
+        self.say("A game ended.");
         let soon = ended.iter().find(|game| game.age() < TOO_SOON);
         let crashed = ended.iter().find(|game| game.crashed).or(soon);
         if let Some(game) = crashed {
@@ -1096,7 +1182,7 @@ impl Launcher {
         match key {
             Named::Tab if modifiers.shift() => return operation::focus_previous(),
             Named::Tab => return operation::focus_next(),
-            Named::Escape => self.settings_open = false,
+            Named::Escape => self.close_settings(),
             Named::Enter
                 if !self.settings_open
                     && !self.mods_open
@@ -1276,6 +1362,34 @@ pub mod tests {
         assert!(launcher.trouble.is_some() && !launcher.bare, "an empty file is no game");
         assert_eq!(press(&mut launcher, "Check the files", "crashed-bare"), 1);
         assert!(launcher.crashed.is_none());
+    }
+
+    #[test]
+    fn details_hold_no_login_name() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        let mods = own.path().join("Game/mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        for name in ["a.tmod", "b.zip.disabled", "c.txt"] {
+            std::fs::write(mods.join(name), "").unwrap();
+        }
+        signed_in(&mut launcher, "anna");
+        launcher.settings.set_own_mods(launcher.server.as_deref().unwrap(), "anna", true);
+        let _ = launcher.update(Message::Play("anna".into()));
+        let _ = launcher.update(Message::Mods(mods::Message::Mine(Err("No, anna.".into()))));
+        let details = launcher.details();
+        assert!(!details.contains("anna"), "{details}");
+        assert!(details.contains("Game build: X, ready"), "{details}");
+        assert!(details.contains("Mods: 1 on, 1 off, 1 accounts"), "{details}");
+        assert!(details.contains("error: The game could not be started"), "{details}");
+        assert!(details.contains("error: No, (account)."), "{details}");
+        let log = std::fs::read_to_string(own.path().join(log::FILE)).unwrap();
+        assert!(!log.contains("anna"), "{log}");
+        launcher.settings_open = true;
+        press(&mut launcher, "Copy details", "details");
+        assert!(launcher.copied);
+        press(&mut launcher, "Close", "details-copied");
+        assert!(!launcher.copied && !launcher.settings_open);
     }
 
     #[test]
