@@ -26,7 +26,7 @@ Every address has to be `https://`, except on your own PC.
 
 | Request | Answer |
 |---|---|
-| `GET <server>/launcher.json` | The server's name, its login and game addresses, its game build, and where the files, banner and notice are |
+| `GET <server>/launcher.json` | The server's name, its login and game addresses, its game build, and where the files, banner and notice are. The banner is a picture, or a JSON list of up to 10 picture addresses that take turns |
 | `POST <login>/launcher/signin` | The game's ticket for a login name and password, and a token when the sign-in is kept |
 | `POST <login>/launcher/resume` | A new ticket for that token |
 | `POST <login>/launcher/signout` | Forgets the token |

@@ -1,6 +1,7 @@
 //! What the launcher knows and does. Everything slow runs on a thread of its own and comes back
 //! as a message; `view` draws the state.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -62,7 +63,8 @@ pub enum Message {
     Key(keyboard::Event),
 
     Server(Result<Box<ServerInfo>, String>),
-    Banner(Option<Handle>),
+    Banners(Vec<Handle>),
+    NextBanner,
     Checked(Result<(Arc<FileList>, Lacks), String>),
     Fetched(Result<(), String>),
     SignedIn(Result<Box<SignedIn>, Refused>),
@@ -107,7 +109,8 @@ pub struct Launcher {
     pub typed_server: String,
     pub info: Option<ServerInfo>,
     pub asking: bool,
-    pub banner: Option<Handle>,
+    /// The banner's pictures, the one shown first.
+    pub banners: VecDeque<Handle>,
     pub files: Files,
     pub progress: Arc<Progress>,
     pub name: String,
@@ -133,7 +136,7 @@ impl Launcher {
             typed_server: String::new(),
             info: None,
             asking: false,
-            banner: None,
+            banners: VecDeque::new(),
             files: Files::Unknown,
             progress: Arc::default(),
             name: settings.name.clone(),
@@ -159,6 +162,11 @@ impl Launcher {
     }
 
     fn subscription(&self) -> Subscription<Message> {
+        let turns = if self.banners.len() > 1 && self.game.is_none() {
+            Subscription::run(|| ticks(8000)).map(|()| Message::NextBanner)
+        } else {
+            Subscription::none()
+        };
         let ticks = if self.busy() {
             Subscription::run(|| ticks(100)).map(|()| Message::Tick)
         } else if self.game.is_some() {
@@ -166,7 +174,7 @@ impl Launcher {
         } else {
             Subscription::none()
         };
-        Subscription::batch([ticks, keyboard::listen().map(Message::Key)])
+        Subscription::batch([ticks, turns, keyboard::listen().map(Message::Key)])
     }
 
     pub fn folder(&self) -> PathBuf {
@@ -414,7 +422,8 @@ impl Launcher {
             Message::Tick => return self.tick(),
             Message::Key(event) => return self.key(&event),
             Message::Server(answer) => return self.server_answered(answer),
-            Message::Banner(picture) => self.banner = picture,
+            Message::Banners(pictures) => self.banners = pictures.into(),
+            Message::NextBanner => self.banners.rotate_left(1.min(self.banners.len())),
             Message::Checked(Ok((_, lacks))) if lacks.files == 0 => self.files = Files::Ready,
             Message::Checked(Ok((list, lacks))) => self.files = Files::Lacking(list, lacks),
             Message::Checked(Err(why)) => {
@@ -464,8 +473,8 @@ impl Launcher {
         let (agent, url) = (self.agent.clone(), info.banner.clone());
         let banner = url.map(|url| {
             work(move || {
-                let bytes = server::picture(&agent, &url).ok();
-                Message::Banner(bytes.and_then(|bytes| look::picture(&bytes)))
+                let pictures = server::pictures(&agent, &url);
+                Message::Banners(pictures.iter().filter_map(|bytes| look::picture(bytes)).collect())
             })
         });
         self.info = Some(info);
@@ -481,7 +490,8 @@ impl Launcher {
         let _ = self.sign_out();
         self.settings.server = None;
         self.save();
-        (self.server, self.info, self.banner) = (None, None, None);
+        (self.server, self.info) = (None, None);
+        self.banners.clear();
         self.files = Files::Unknown;
         self.settings_open = false;
         operation::focus("server")

@@ -7,6 +7,7 @@ use ureq::Agent;
 
 const INFO_MAX: u64 = 64 * 1024;
 const PICTURE_MAX: u64 = 8 * 1024 * 1024;
+const PICTURES_MAX: usize = 10;
 
 /// `launcher.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +28,7 @@ pub struct ServerInfo {
     pub build: String,
     #[serde(default)]
     pub notice: Option<String>,
+    /// A picture, or a JSON list of pictures that take turns.
     #[serde(default)]
     pub banner: Option<String>,
     /// The page that the banner opens.
@@ -97,8 +99,21 @@ pub fn info(agent: &Agent, server: &str) -> Result<ServerInfo, String> {
     info.check()
 }
 
-pub fn picture(agent: &Agent, url: &str) -> Result<Vec<u8>, String> {
-    get(agent, url, PICTURE_MAX)
+/// The banner's pictures: `url`'s own, or those that it lists. One that cannot be had is left out.
+pub fn pictures(agent: &Agent, url: &str) -> Vec<Vec<u8>> {
+    let Ok(bytes) = get(agent, url, PICTURE_MAX) else { return Vec::new() };
+    match listed(&bytes) {
+        Some(urls) => urls.iter().filter_map(|url| get(agent, url, PICTURE_MAX).ok()).collect(),
+        None => vec![bytes],
+    }
+}
+
+/// The addresses in a list of pictures, none when `bytes` are not one.
+fn listed(bytes: &[u8]) -> Option<Vec<String>> {
+    let mut urls: Vec<String> = serde_json::from_slice(bytes).ok()?;
+    urls.retain(|url| secure(url).is_ok());
+    urls.truncate(PICTURES_MAX);
+    Some(urls)
 }
 
 pub fn get(agent: &Agent, url: &str, most: u64) -> Result<Vec<u8>, String> {
@@ -123,6 +138,13 @@ pub fn unreachable(error: &ureq::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_of_pictures_keeps_the_secure_ones() {
+        let list = br#"["https://example.org/a.webp", "http://example.org/b.webp"]"#;
+        assert_eq!(listed(list), Some(vec!["https://example.org/a.webp".to_owned()]));
+        assert_eq!(listed(b"\x89PNG"), None);
+    }
 
     fn sample() -> ServerInfo {
         ServerInfo {

@@ -43,7 +43,7 @@ pub fn view(app: &Launcher) -> Part<'_> {
 }
 
 fn banner(app: &Launcher) -> Part<'_> {
-    let board: Part = match &app.banner {
+    let board: Part = match app.banners.front() {
         Some(picture) => {
             let picture = image(picture.clone())
                 .content_fit(ContentFit::Cover)
