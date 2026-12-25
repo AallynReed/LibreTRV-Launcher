@@ -53,11 +53,14 @@ pub fn run() -> iced::Result {
         .run()
 }
 
+const FIRST_PLACE: settings::Place =
+    settings::Place { at: None, size: (1000.0, 640.0), maximized: false };
+
 /// The window as it was left, or in the middle of the screen.
 fn first_window(settings: &Settings) -> window::Settings {
     let factor = settings.text.factor();
     let place = settings.place;
-    let (width, height) = place.map_or((1000.0, 640.0), |place| place.size);
+    let (width, height) = place.unwrap_or(FIRST_PLACE).size;
     let least = least_size(settings.text);
     let size = Size::new(width.max(least.width), height.max(least.height));
     let at = place.and_then(|place| place.at);
@@ -224,6 +227,8 @@ pub struct Launcher {
     windows_light: bool,
     /// Whether Windows asks for less motion.
     still: bool,
+    /// The window as it is now. A maximized one is not told apart until it closes.
+    placed: Option<settings::Place>,
     unfocused: bool,
     pub season: Option<&'static Season>,
     pub light: bool,
@@ -322,6 +327,7 @@ impl Launcher {
             theme: look::theme(&look::DARK),
             windows_light: false,
             still: false,
+            placed: settings.place,
             unfocused: false,
             season: None,
             light: false,
@@ -436,13 +442,9 @@ impl Launcher {
         !self.still && !self.unfocused && self.games.is_empty() && !self.settings_open
     }
 
-    /// The window's place so far, to write down when it closes.
+    /// The window's place now, to write down when it closes.
     fn place(&mut self) -> &mut settings::Place {
-        self.settings.place.get_or_insert(settings::Place {
-            at: None,
-            size: (1000.0, 640.0),
-            maximized: false,
-        })
+        self.placed.get_or_insert(FIRST_PLACE)
     }
 
     pub fn folder(&self) -> PathBuf {
@@ -1313,7 +1315,7 @@ impl Launcher {
                     self.say(&format!("The screens are not known: {why}"));
                     Vec::new()
                 });
-                let place = *self.place();
+                let place = self.settings.place.unwrap_or(FIRST_PLACE);
                 let (Some((x, y)), false) = (place.at, screens.is_empty()) else {
                     return Task::none();
                 };
@@ -1467,13 +1469,9 @@ impl Launcher {
 
     /// Writes down the window's place. A maximized one goes back to the size it had before.
     fn close(&mut self, maximized: bool) {
-        let before = Settings::load(&self.own).place;
-        let place = self.place();
-        place.maximized = maximized;
-        if maximized {
-            let before = before.map_or((None, (1000.0, 640.0)), |place| (place.at, place.size));
-            (place.at, place.size) = before;
-        }
+        let place = if maximized { self.settings.place } else { self.placed };
+        let place = place.unwrap_or(FIRST_PLACE);
+        self.settings.place = Some(settings::Place { maximized, ..place });
         if let Err(why) = self.settings.save(&self.own) {
             self.log.error(&why, &[]);
         }
@@ -2073,6 +2071,8 @@ pub mod tests {
             let mut launcher = Launcher::new(own.path().to_owned());
             let _ = launcher.update(Message::Placed(Point::new(-8.0, -8.0)));
             let _ = launcher.update(Message::Sized(Size::new(1920.0, 1000.0)));
+            // Anything that is saved meanwhile keeps the size from before.
+            let _ = launcher.update(Message::Shade(Shade::Dark));
             let _ = launcher.update(Message::Closing(true));
             let place = Settings::load(own.path()).place.unwrap();
             assert!(place.maximized && near(place.size.0, 1200.0) && place.at.unwrap().0 < -200.0);
