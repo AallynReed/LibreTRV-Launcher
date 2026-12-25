@@ -611,6 +611,7 @@ ends = Закончится {at}
 contest_winners = Победители состязаний
 ended = Окончание: {at}
 news = Новости
+patch_notes = Список изменений
 nothing_to_show = Серверу сейчас нечего здесь показать.
 look_again = Проверить снова
 

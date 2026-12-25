@@ -3,13 +3,14 @@
 
 use std::time::{Duration, Instant};
 
-use iced::widget::{Column, column, container, row, scrollable};
+use iced::widget::{Column, button, column, container, row, scrollable};
 use iced::{Alignment, Length, Task};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use ureq::Agent;
 
 use crate::app::{self, Launcher, work};
+use crate::keys::reach;
 use crate::look::{self, strong, words};
 use crate::server;
 use crate::view::{Part, steady, tab};
@@ -179,9 +180,9 @@ fn date(at: Option<&String>) -> Option<String> {
     Some(moment(at?)?.format(t!("account_view.date")).to_string())
 }
 
-/// The tab, for a server that names its API.
+/// The tab, for a server that names its API or has news.
 pub fn heading(app: &Launcher) -> Option<Part<'_>> {
-    app.api().map(|_| tab(t!("home.home"), app.at_home(), send(Message::Show)))
+    app.has_home().then(|| tab(t!("home.home"), app.at_home(), send(Message::Show)))
 }
 
 fn block<'a>(title: &'a str, inside: Vec<Part<'a>>) -> Part<'a> {
@@ -201,6 +202,21 @@ fn event<'a>((event, name): (&'a Event, &'a str), when: Option<String>) -> Part<
     column![name].push(about).push(when).spacing(3).into()
 }
 
+/// A post, whose title opens its page.
+fn post(post: &server::Post) -> Part<'_> {
+    let kind = (post.kind == "patch_notes").then(|| t!("home.patch_notes").to_owned());
+    let about: Vec<String> = kind.into_iter().chain(date(post.posted_at.as_ref())).collect();
+    let about = (!about.is_empty()).then(|| words(about.join(", "), 13.0, look::INK_2));
+    let title = reach(
+        button(look::label(look::short(&post.title, LONGEST)).size(15))
+            .padding(0)
+            .style(look::link)
+            .on_press(app::Message::Open(post.url.clone())),
+        true,
+    );
+    column![title].push(about).spacing(3).into()
+}
+
 fn contest(contest: &Contest) -> Part<'_> {
     let first = contest.first.iter().map(|one| format!("{}. {}", one.rank, one.name));
     let first = look::short(&first.collect::<Vec<_>>().join(", "), LONGEST);
@@ -215,8 +231,12 @@ pub fn view(app: &Launcher) -> Part<'_> {
     let home = &app.home;
     let mut blocks: Vec<Part> = Vec::new();
     let notice = app.info.as_ref().and_then(|info| info.notice.as_deref());
-    if let Some(notice) = notice.filter(|notice| !notice.trim().is_empty()) {
-        blocks.push(block(t!("home.news"), vec![words(notice, 15.0, look::INK).into()]));
+    let notice = notice.filter(|notice| !notice.trim().is_empty());
+    let posts = app.info.iter().flat_map(|info| &info.news).map(post);
+    let news = notice.map(|notice| words(notice, 15.0, look::INK).into());
+    let news: Vec<Part> = news.into_iter().chain(posts).collect();
+    if !news.is_empty() {
+        blocks.push(block(t!("home.news"), news));
     }
     let said = home.said.as_ref();
     if let Some(events) = said.and_then(|said| said.events.as_ref()) {
@@ -251,8 +271,10 @@ pub fn view(app: &Launcher) -> Part<'_> {
     });
     let nothing = said.is_some() && trouble.is_none() && players.is_none() && blocks.is_empty();
     let nothing = nothing.then(|| words(t!("home.nothing_to_show"), 15.0, look::INK_2));
-    let again = steady(t!("home.look_again"), (!home.asking).then(|| send(Message::Again)));
-    let top = row![column![].push(players).push(nothing).width(Length::Fill), again];
+    let again = app
+        .api()
+        .map(|_| steady(t!("home.look_again"), (!home.asking).then(|| send(Message::Again))));
+    let top = row![column![].push(players).push(nothing).width(Length::Fill)].push(again);
     let top = top.spacing(16).align_y(Alignment::Center);
     let all = column![top]
         .push(trouble.map(|why| words(why, 14.0, look::BAD)))

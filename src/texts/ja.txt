@@ -611,6 +611,7 @@ ends = {at}に終了
 contest_winners = コンテストの勝者
 ended = {at}に終了しました
 news = お知らせ
+patch_notes = パッチノート
 nothing_to_show = 今、サーバーから表示するものはありません。
 look_again = もう一度見る
 

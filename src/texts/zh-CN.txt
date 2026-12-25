@@ -611,6 +611,7 @@ ends = {at}结束
 contest_winners = 竞赛获胜者
 ended = {at}已结束
 news = 消息
+patch_notes = 更新说明
 nothing_to_show = 服务器目前没有可显示的内容。
 look_again = 重新查看
 

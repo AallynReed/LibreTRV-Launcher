@@ -611,6 +611,7 @@ ends = Ends {at}
 contest_winners = Contest winners
 ended = Ended {at}
 news = News
+patch_notes = Patch notes
 nothing_to_show = The server has nothing to show here now.
 look_again = Look again
 

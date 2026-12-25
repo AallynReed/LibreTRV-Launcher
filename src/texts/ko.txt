@@ -611,6 +611,7 @@ ends = {at} 끝남
 contest_winners = 대회 우승자
 ended = {at} 끝남
 news = 소식
+patch_notes = 패치 노트
 nothing_to_show = 지금은 서버에서 보여 줄 것이 없습니다.
 look_again = 다시 보기
 

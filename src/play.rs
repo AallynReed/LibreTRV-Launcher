@@ -379,6 +379,7 @@ mod tests {
             theme: None,
             discord_app: None,
             next_build: None,
+            news: Vec::new(),
             banned_mods: crate::rules::Rules::default(),
         }
     }

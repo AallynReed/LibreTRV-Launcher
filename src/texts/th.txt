@@ -611,6 +611,7 @@ ends = สิ้นสุด {at}
 contest_winners = ผู้ชนะการแข่งขัน
 ended = สิ้นสุด {at}
 news = ข่าว
+patch_notes = บันทึกแพตช์
 nothing_to_show = ตอนนี้เซิร์ฟเวอร์^ไม่มีอะไร^จะแสดงที่นี่
 look_again = ดูอีกครั้ง
 

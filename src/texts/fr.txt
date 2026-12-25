@@ -611,6 +611,7 @@ ends = Se termine {at}
 contest_winners = Gagnants des concours
 ended = Terminé {at}
 news = Nouvelles
+patch_notes = Notes de mise à jour
 nothing_to_show = Le serveur n'a rien à montrer ici pour l'instant.
 look_again = Regarder de nouveau
 

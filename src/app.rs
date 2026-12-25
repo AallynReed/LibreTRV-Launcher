@@ -1076,8 +1076,13 @@ impl Launcher {
     }
 
     /// Whether the Home tab is shown. It goes when the server names no API any more.
+    /// Whether the server has anything for the Home tab.
+    pub fn has_home(&self) -> bool {
+        self.api().is_some() || self.info.as_ref().is_some_and(|info| !info.news.is_empty())
+    }
+
     pub fn at_home(&self) -> bool {
-        self.home.open && self.api().is_some()
+        self.home.open && self.has_home()
     }
 
     /// Asks what is going on, for the Home tab.
@@ -3313,8 +3318,24 @@ pub mod tests {
         assert!(launcher.at_home());
         let said = |said| Message::Home(home::Message::Said(api.into(), said));
         let _ = launcher.update(said(home::tests::full()));
+        let posted = |title: &str, kind: &str| crate::server::Post {
+            title: title.into(),
+            kind: kind.into(),
+            posted_at: Some("2026-12-24T11:00:00Z".into()),
+            url: "https://example.org/news/1".into(),
+        };
+        let news =
+            vec![posted("Winter has come", "news"), posted("Delves reopened", "patch_notes")];
+        launcher.info.as_mut().unwrap().news = news;
         look_at(&mut launcher, "home", "");
-        for shown in ["12 players online", "Gem Day", "Snowfest", "Lunar New Year"] {
+        for shown in [
+            "Winter has come",
+            "Delves reopened",
+            "12 players online",
+            "Gem Day",
+            "Snowfest",
+            "Lunar New Year",
+        ] {
             assert!(sees(&launcher, shown), "{shown}");
         }
         keys::tests::each_look(|shade, size, look| {
@@ -3343,6 +3364,7 @@ pub mod tests {
         }
         assert!(!launcher.signing_in && launcher.trouble.is_none(), "Enter starts no game here");
         launcher.info.as_mut().unwrap().notice = None;
+        launcher.info.as_mut().unwrap().news.clear();
         let _ = launcher.update(said(home::Said::default()));
         press(&mut launcher, "Look again", "home-nothing");
         press(&mut launcher, "Play", "home-asking");

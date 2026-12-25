@@ -11,6 +11,7 @@ use crate::rules::Rules;
 const INFO_MAX: u64 = 1024 * 1024;
 const PICTURE_MAX: u64 = 8 * 1024 * 1024;
 const PICTURES_MAX: usize = 10;
+const POSTS_MAX: usize = 5;
 
 /// `launcher.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,9 +61,34 @@ pub struct ServerInfo {
     /// The build that the server moves to, to download ahead (`crate::ahead`).
     #[serde(default, deserialize_with = "next_build")]
     pub next_build: Option<String>,
+    /// The last posts on the server's website.
+    #[serde(default, deserialize_with = "posts")]
+    pub news: Vec<Post>,
     /// The mods that nobody may play with here.
     #[serde(default, skip_serializing)]
     pub banned_mods: Rules,
+}
+
+/// A post on the server's website.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Post {
+    pub title: String,
+    /// `patch_notes`, or anything else for news.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub posted_at: Option<String>,
+    /// Its page.
+    pub url: String,
+}
+
+/// A post that cannot be read or opened is left out.
+fn posts<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Post>, D::Error> {
+    let serde_json::Value::Array(all) = serde_json::Value::deserialize(from)? else {
+        return Ok(Vec::new());
+    };
+    let read = all.into_iter().filter_map(|post| serde_json::from_value(post).ok());
+    Ok(read.filter(|post: &Post| secure(&post.url).is_ok()).take(POSTS_MAX).collect())
 }
 
 /// Anything that is no application id is as good as none.
@@ -214,6 +240,7 @@ mod tests {
             theme: None,
             discord_app: None,
             next_build: None,
+            news: Vec::new(),
             banned_mods: Rules::default(),
         }
     }
@@ -263,6 +290,11 @@ mod tests {
         assert_eq!(app.as_deref(), Some("123456789012345678"));
         let next = |json: &str| read(&format!(r#","next_build":{json}"#)).next_build;
         assert_eq!(next(r#""LIVE-2-A.3""#).as_deref(), Some("LIVE-2-A.3"));
+        let news = read(
+            r#","news":[7,{"title":"a","url":"file:///c:/x"},{"title":"b","url":"https://example.org/news/1"}]"#,
+        );
+        assert_eq!(news.news.iter().map(|post| post.title.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert!(read(r#","news":"none""#).news.is_empty());
         for bad in ["7", "null", r#""../x""#, r#""""#, r#"".x""#, r#""a b""#] {
             assert_eq!(next(bad), None, "{bad}");
         }
