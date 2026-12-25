@@ -1,7 +1,7 @@
 //! What the launcher knows and does. Everything slow runs on a thread of its own and comes back
 //! as a message; `view` draws the state.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -14,6 +14,7 @@ use iced::{Size, Subscription, Task, Theme, window};
 use ureq::Agent;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::assign::{self, Assign, Whose};
 use crate::files::{self, FileList, Progress};
 use crate::mods::{self, Mods};
 use crate::play::{self, Game, Refused, SignedIn};
@@ -65,6 +66,16 @@ pub enum Message {
     ShowMods(bool),
     /// Shows the mods of an account, or the shared ones.
     ModsOf(Option<String>),
+    /// Asks for mod files to add.
+    PickFiles,
+    /// Files to add, picked or dropped on the window.
+    Files(Vec<PathBuf>),
+    /// Asks which accounts have the mod with this path.
+    AssignMod(String),
+    AssignTo(Whose),
+    Assign,
+    AssignEnd,
+    Assigned(Vec<String>, Result<(), String>),
     /// Gives an account mods of its own, or puts it back on the shared ones.
     OwnMods(String, bool),
     Parted(String, Result<(), String>),
@@ -154,6 +165,7 @@ pub struct Launcher {
     pub mods: Mods,
     /// The account whose mods the Mods tab shows; none for the shared ones.
     pub mods_of: Option<String>,
+    pub assign: Option<Assign>,
     /// An account's own mods are being set up.
     pub parting: bool,
 }
@@ -196,6 +208,7 @@ impl Launcher {
             mods_open: false,
             mods: Mods::new(),
             mods_of: None,
+            assign: None,
             parting: false,
             own,
             settings,
@@ -223,7 +236,14 @@ impl Launcher {
             Subscription::none()
         };
         let calls = Subscription::run(one::calls).map(|()| Message::Called);
-        Subscription::batch([ticks, turns, calls, keyboard::listen().map(Message::Key)])
+        let dropped = iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Window(window::Event::FileDropped(path)) => {
+                Some(Message::Files(vec![path]))
+            }
+            _ => None,
+        });
+        let keys = keyboard::listen().map(Message::Key);
+        Subscription::batch([ticks, turns, calls, keys, dropped])
     }
 
     pub fn folder(&self) -> PathBuf {
@@ -252,6 +272,82 @@ impl Launcher {
             None => folder,
         };
         self.mods.open(folder)
+    }
+
+    fn add_files(&mut self, files: Vec<PathBuf>) {
+        if files.is_empty() || !self.folder().join(play::EXE).is_file() {
+            return;
+        }
+        let (files, others): (Vec<_>, Vec<_>) =
+            files.into_iter().partition(|file| file.is_file() && assign::name(file).is_some());
+        self.mods_open = true;
+        self.mods.trouble = (!others.is_empty())
+            .then(|| "Only .tmod and .zip files are mods; the others are left out.".into());
+        if files.is_empty() {
+            return;
+        }
+        match &mut self.assign {
+            Some(asked) if asked.new && !asked.working => asked.files.extend(files),
+            Some(asked) if asked.working => {}
+            asked => {
+                let place = self.mods_of.clone();
+                *asked = Some(Assign {
+                    files,
+                    new: true,
+                    picked: [place].into(),
+                    had: BTreeSet::new(),
+                    working: false,
+                });
+            }
+        }
+    }
+
+    fn assign_mod(&mut self, path: String) {
+        self.mods.trouble = None;
+        let own = self.accounts().into_iter().filter(|name| self.has_own_mods(name));
+        let places = std::iter::once(None).chain(own.map(|name| Some(name.to_owned())));
+        let file = PathBuf::from(path);
+        let had = assign::having(&self.folder(), &file, places);
+        let picked = had.clone();
+        self.assign = Some(Assign { files: vec![file], new: false, picked, had, working: false });
+    }
+
+    fn assign(&mut self) -> Task<Message> {
+        let game = self.folder();
+        let own: BTreeSet<Whose> = self
+            .accounts()
+            .into_iter()
+            .filter(|name| self.has_own_mods(name))
+            .map(|name| Some(name.to_owned()))
+            .collect();
+        let Some(asked) = self.assign.as_mut().filter(|asked| !asked.working) else {
+            return Task::none();
+        };
+        if asked.picked.is_empty() {
+            return Task::none();
+        }
+        asked.working = true;
+        self.mods.trouble = None;
+        let shared = asked.picked.contains(&None);
+        // An account on the shared mods has whatever they have.
+        let add: Vec<Whose> = asked
+            .picked
+            .difference(&asked.had)
+            .filter(|&place| place.is_none() || own.contains(place) || !shared)
+            .cloned()
+            .collect();
+        let part = add.iter().filter(|place| !own.contains(place)).flatten().cloned().collect();
+        let job = assign::Job {
+            game,
+            files: asked.files.clone(),
+            part,
+            add,
+            remove: asked.had.difference(&asked.picked).cloned().collect(),
+        };
+        work(move || {
+            let (parted, done) = assign::apply(&job);
+            Message::Assigned(parted, done)
+        })
     }
 
     /// The game folder that the account `name` plays from.
@@ -569,6 +665,39 @@ impl Launcher {
                 if show {
                     return self.open_mods();
                 }
+            }
+            Message::PickFiles => {
+                return work(|| {
+                    let picker = rfd::FileDialog::new().add_filter("Trove mods", &["tmod", "zip"]);
+                    Message::Files(picker.pick_files().unwrap_or_default())
+                });
+            }
+            Message::Files(files) => self.add_files(files),
+            Message::AssignMod(path) => self.assign_mod(path),
+            Message::AssignTo(place) => {
+                if let Some(asked) = &mut self.assign
+                    && !asked.picked.remove(&place)
+                {
+                    asked.picked.insert(place);
+                }
+            }
+            Message::Assign => return self.assign(),
+            Message::AssignEnd => {
+                self.assign = None;
+                self.mods.trouble = None;
+            }
+            Message::Assigned(parted, done) => {
+                let server = self.server.clone().unwrap_or_default();
+                for name in &parted {
+                    self.settings.set_own_mods(&server, name, true);
+                }
+                if !parted.is_empty() {
+                    self.save();
+                }
+                self.assign = None;
+                let read = self.open_mods();
+                self.mods.trouble = done.err();
+                return read;
             }
             Message::ModsOf(name) => {
                 self.mods_of = name;
@@ -987,6 +1116,40 @@ pub mod tests {
         assert!(launcher.asks_name());
         press(&mut launcher, "Back", "refused");
         assert_eq!(launcher.accounts(), ["anna"]);
+    }
+
+    #[test]
+    fn a_mod_file_goes_to_the_accounts_picked() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        let game = own.path().join("Game");
+        signed_in(&mut launcher, "anna");
+        signed_in(&mut launcher, "bert");
+        let file = own.path().join("hat.tmod");
+        std::fs::write(&file, "hat").unwrap();
+        let _ = launcher.update(Message::Files(vec![own.path().join("notes.txt")]));
+        assert!(launcher.assign.is_none() && launcher.mods.trouble.is_some());
+        let _ = launcher.update(Message::Files(vec![file.clone()]));
+        press(&mut launcher, "Shared mods", "assign");
+        press(&mut launcher, "anna, which plays with the shared mods now", "assign-none");
+        press(&mut launcher, "Add", "assign-anna");
+        assert!(launcher.assign.as_ref().is_some_and(|asked| asked.working));
+        let anna = Some("anna".to_owned());
+        let (parted, done) = assign::apply(&assign::Job {
+            game: game.clone(),
+            files: vec![file],
+            part: vec!["anna".to_owned()],
+            add: vec![anna.clone()],
+            remove: Vec::new(),
+        });
+        let _ = launcher.update(Message::Assigned(parted, done));
+        assert!(launcher.has_own_mods("anna") && !launcher.has_own_mods("bert"));
+        let annas = apart::folder(&game, "anna").join("mods/hat.tmod");
+        assert!(annas.exists() && !game.join("mods/hat.tmod").exists());
+        let _ = launcher.update(Message::AssignMod(annas.display().to_string()));
+        assert_eq!(launcher.assign.as_ref().unwrap().picked, [anna].into());
+        press(&mut launcher, "Back", "assigned");
+        assert!(launcher.assign.is_none());
     }
 
     #[test]

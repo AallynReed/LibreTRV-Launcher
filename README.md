@@ -16,6 +16,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - It keeps several accounts, each with its own Play button, and several can be in the game at once.
 - It asks for the code of an account with two-factor sign-in.
 - An account can have mods of its own, or play with the shared ones.
+- Mod files of your own can be added, and each goes to the accounts you pick.
 - Only one launcher runs at a time: starting it again shows the one that is open.
 - Your password is never saved. "Keep me signed in" keeps a token per account from the server in Windows' Credential Manager, and "Sign out" removes it.
 

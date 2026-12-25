@@ -6,6 +6,7 @@ use iced::widget::{
 use iced::{Alignment, ContentFit, Length};
 
 use crate::app::{Launcher, Message};
+use crate::assign;
 use crate::look::{self, strong, words};
 use crate::mods::{Found, Message as Do, Mine, Mods, Page};
 use crate::play;
@@ -17,12 +18,15 @@ pub fn view(app: &Launcher) -> Part<'_> {
         return center(words("Install the game first, then add mods here.", 16.0, look::INK_2))
             .into();
     }
+    if let Some(asked) = &app.assign {
+        return assign::view(app, asked);
+    }
     if app.shares_mods() {
         let trouble = mods.trouble.as_ref().map(|why| words(why.as_str(), 14.0, look::BAD));
         return column![].push(whose(app)).push(trouble).push(shared(app)).padding([16, 28]).into();
     }
     let body: Part = match mods.page {
-        Page::Mine => mine(mods),
+        Page::Mine => mine(mods, !app.accounts().is_empty()),
         _ => found(mods),
     };
     column![]
@@ -91,11 +95,12 @@ fn head(mods: &Mods) -> Part<'_> {
         page("Trovesaurus", Page::Trovesaurus),
     ];
     let right: Option<Part> = match mods.page {
-        Page::Mine if mods.newer.len() > 1 => {
-            let label = "Update all";
-            Some(plain(label, mods.doing.is_empty().then_some(Message::Mods(Do::UpdateAll))))
+        Page::Mine => {
+            let all = mods.doing.is_empty().then_some(Message::Mods(Do::UpdateAll));
+            let all = (mods.newer.len() > 1).then(|| plain("Update all", all));
+            let add = plain("Add files", Some(Message::PickFiles));
+            Some(row![].push(all).push(add).spacing(10).into())
         }
-        Page::Mine => None,
         _ => {
             let field = text_input("Search by name or author", &mods.typed)
                 .id("mods")
@@ -116,17 +121,19 @@ fn head(mods: &Mods) -> Part<'_> {
         .into()
 }
 
-fn mine(mods: &Mods) -> Part<'_> {
+fn mine(mods: &Mods, accounts: bool) -> Part<'_> {
     let Some(mine) = &mods.mine else {
         return middle("Reading the mods.");
     };
     if mine.is_empty() {
-        return middle("No mods yet. Find some under Mods hub or Trovesaurus.");
+        return middle(
+            "No mods yet. Find some under Mods hub or Trovesaurus, or drop mod files here.",
+        );
     }
-    list(mine.iter().map(|entry| my_row(mods, entry)))
+    list(mine.iter().map(|entry| my_row(mods, entry, accounts)))
 }
 
-fn my_row<'a>(mods: &'a Mods, entry: &'a Mine) -> Part<'a> {
+fn my_row<'a>(mods: &'a Mods, entry: &'a Mine, accounts: bool) -> Part<'a> {
     let busy = mods.doing.contains(&entry.path);
     let act = |what: Do| (!busy).then_some(Message::Mods(what));
     let under = match entry.clashes.as_slice() {
@@ -139,6 +146,9 @@ fn my_row<'a>(mods: &'a Mods, entry: &'a Mine) -> Part<'a> {
     if mods.newer.contains_key(&entry.path) {
         let label = if busy { "Working" } else { "Update" };
         buttons = buttons.push(plain(label, act(Do::Update(entry.path.clone()))));
+    }
+    if accounts && !entry.workshop && !busy {
+        buttons = buttons.push(link("Accounts", Message::AssignMod(entry.path.clone())));
     }
     let label = if entry.on { "Turn off" } else { "Turn on" };
     buttons = buttons.push(plain(label, act(Do::Toggle(entry.path.clone()))));

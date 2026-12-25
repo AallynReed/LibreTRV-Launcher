@@ -368,6 +368,11 @@ impl Mods {
     }
 }
 
+/// Takes the mod file `file` out of the game in `folder`; the library keeps it for an undo.
+pub fn remove(folder: &Path, file: &Path) -> Result<(), String> {
+    told(&call("delete_mod", vec![json!(folder), json!(file)]))
+}
+
 fn mine(folder: &Path) -> Result<Vec<Mine>, String> {
     let answer = call("get_installed_mods", vec![json!(folder), json!(false), json!(false)]);
     told(&answer)?;
@@ -724,6 +729,10 @@ mod tests {
         told(&call("toggle_mod", vec![json!(folder), path])).unwrap();
         let after = mine(&folder).unwrap();
         assert!(before[0].on && !after[0].on && after.len() == before.len());
+        let mods = folder.join("mods");
+        std::fs::write(mods.join("own.tmod"), "own").unwrap();
+        remove(&folder, &mods.join("own.tmod")).unwrap();
+        assert!(!mods.join("own.tmod").exists());
         println!("newer: {}", newer(&folder).len());
         launcher.mods.page = Page::Mine;
         launcher.mods.mine = Some(after.clone());

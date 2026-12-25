@@ -2,6 +2,7 @@
 
 mod apart;
 mod app;
+mod assign;
 mod files;
 mod install;
 mod kept;
