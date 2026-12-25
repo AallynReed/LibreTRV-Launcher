@@ -1,6 +1,7 @@
 //! What the launcher keeps between starts, and where its own files are.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -24,7 +25,14 @@ pub struct Settings {
     pub own_mods: Vec<Account>,
     /// Whether the next sign-in is kept (`crate::kept`).
     pub keep: bool,
+    /// The file was there and neither it nor the copy before it could be read.
+    #[serde(skip)]
+    pub damaged: bool,
 }
+
+const FILE: &str = "launcher.json";
+/// The settings as they were before the last change.
+const BEFORE: &str = "launcher.before.json";
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
@@ -41,6 +49,7 @@ impl Default for Settings {
             accounts: Vec::new(),
             own_mods: Vec::new(),
             keep: true,
+            damaged: false,
         }
     }
 }
@@ -53,15 +62,32 @@ pub fn own_folder() -> PathBuf {
 
 impl Settings {
     pub fn load(own: &Path) -> Self {
-        let text = fs::read(own.join("launcher.json")).unwrap_or_default();
-        serde_json::from_slice(&text).unwrap_or_default()
+        let read = |name| serde_json::from_slice(&fs::read(own.join(name)).ok()?).ok();
+        if let Some(settings) = read(FILE) {
+            return settings;
+        }
+        let there = own.join(FILE).exists();
+        if there {
+            let _ = fs::rename(own.join(FILE), own.join("launcher.damaged.json"));
+        }
+        read(BEFORE).unwrap_or_else(|| Self { damaged: there, ..Self::default() })
     }
 
     pub fn save(&self, own: &Path) -> Result<(), String> {
         let text = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
-        fs::create_dir_all(own)
-            .and_then(|()| fs::write(own.join("launcher.json"), text))
-            .map_err(|error| format!("The settings could not be saved: {error}."))
+        let (file, new) = (own.join(FILE), own.join("launcher.new.json"));
+        let write = || {
+            fs::create_dir_all(own)?;
+            let mut to = fs::File::create(&new)?;
+            to.write_all(&text)?;
+            to.sync_all()?;
+            drop(to);
+            if file.exists() {
+                fs::copy(&file, own.join(BEFORE))?;
+            }
+            fs::rename(&new, &file)
+        };
+        write().map_err(|error| format!("The settings could not be saved: {error}."))
     }
 
     /// The server's address: the server file's, else the one this launcher was built for, else the
@@ -162,7 +188,13 @@ mod tests {
         assert_eq!(kept.accounts.len(), 1);
         kept.save(dir.path()).unwrap();
         assert!(Settings::load(dir.path()) == kept);
-        fs::write(dir.path().join("launcher.json"), "{").unwrap();
-        assert!(Settings::load(dir.path()) == Settings::default());
+        kept.save(dir.path()).unwrap();
+        fs::write(dir.path().join(FILE), "{").unwrap();
+        assert!(Settings::load(dir.path()) == kept, "the copy before");
+        fs::write(dir.path().join(FILE), "{").unwrap();
+        fs::write(dir.path().join(BEFORE), "{").unwrap();
+        assert!(Settings::load(dir.path()).damaged);
+        assert!(dir.path().join("launcher.damaged.json").exists());
+        assert!(!Settings::load(&dir.path().join("none")).damaged);
     }
 }

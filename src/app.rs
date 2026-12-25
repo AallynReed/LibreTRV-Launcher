@@ -177,6 +177,10 @@ impl Launcher {
         update::sweep();
         let mut launcher = Self::new(own);
         let task = launcher.ask_server();
+        if launcher.settings.damaged {
+            let why = "The launcher's settings were damaged, so it starts with new ones. Choose your game folder in Settings again.";
+            launcher.trouble = Some((Place::Files, why.into()));
+        }
         (launcher, task)
     }
 
