@@ -19,6 +19,9 @@ const ANSWER_MAX: u64 = 1024 * 1024;
 /// The server's answers may be as old, so asking sooner says nothing new.
 const FRESH: Duration = Duration::from_secs(60);
 
+/// The list, which the arrow keys scroll.
+pub const LIST: &str = "home";
+
 /// The longest text of the server's that is shown whole.
 const LONGEST: usize = 300;
 
@@ -200,7 +203,7 @@ fn event<'a>((event, name): (&'a Event, &'a str), when: Option<String>) -> Part<
 
 fn contest(contest: &Contest) -> Part<'_> {
     let first = contest.first.iter().map(|one| format!("{}. {}", one.rank, one.name));
-    let first = look::short(&first.collect::<Vec<_>>().join("   "), LONGEST);
+    let first = look::short(&first.collect::<Vec<_>>().join(", "), LONGEST);
     let ended = date(contest.ended_at.as_ref()).map(|at| t!("home.ended", at));
     column![strong(look::short(&contest.name, LONGEST), 15.0), words(first, 14.0, look::INK)]
         .push(ended.map(|ended| words(ended, 13.0, look::INK_2)))
@@ -255,7 +258,8 @@ pub fn view(app: &Launcher) -> Part<'_> {
         .push(trouble.map(|why| words(why, 14.0, look::BAD)))
         .push(Column::with_children(blocks).spacing(12))
         .spacing(12);
-    let all = scrollable(all.padding(iced::Padding::from(5).right(16))).style(look::scroll);
+    let all =
+        scrollable(all.padding(iced::Padding::from(5).right(16))).id(LIST).style(look::scroll);
     container(all.width(Length::Fill).height(Length::Fill)).padding([16, 23]).into()
 }
 
@@ -382,7 +386,7 @@ pub mod tests {
     }
 
     #[test]
-    fn it_asks_once_a_minute_at_most() {
+    fn it_asks_by_itself_once_a_minute_at_most() {
         let (agent, mut home) = (server::agent(), Home::default());
         let one = "https://one.example.org";
         let _ = home.look(&agent, one, false);

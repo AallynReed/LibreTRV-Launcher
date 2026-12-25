@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, Key, key::Named};
-use iced::widget::{image::Handle, operation};
+use iced::widget::image::Handle;
+use iced::widget::operation::{self, AbsoluteOffset};
 use iced::{Point, Size, Subscription, Task, Theme, window};
 use ureq::Agent;
 use zeroize::{Zeroize, Zeroizing};
@@ -1885,6 +1886,9 @@ impl Launcher {
         match (message, self.link.take()) {
             (link::Message::Yes, Some(Page::Asks(Link::Pack(id)))) => {
                 self.link = Some(Page::Looking(id.clone()));
+                if cfg!(test) {
+                    return Task::none();
+                }
                 work(move || {
                     let found = mods::variants(&id);
                     Message::Link(link::Message::Found(id, found))
@@ -1907,8 +1911,11 @@ impl Launcher {
                 });
                 Task::none()
             }
-            (link::Message::Get(variant), Some(Page::Pack(id, _))) => {
+            (link::Message::Get(variant), Some(Page::Pack(id, _)))
+                if self.mods.doing.is_empty() =>
+            {
                 let read = self.show_shared_mods();
+                self.mods.share = None;
                 Task::batch([read, self.mods.update(mods::Message::GetPack(id, Some(variant)))])
             }
             (link::Message::No, _) => Task::none(),
@@ -1926,7 +1933,6 @@ impl Launcher {
         self.mods_open = true;
         (self.mods_of, self.assign) = (None, None);
         self.mods.page = mods::Page::Mine;
-        self.mods.share = None;
         self.open_mods()
     }
 
@@ -2160,6 +2166,17 @@ impl Launcher {
         match key {
             Named::Tab => {
                 return keys::step(modifiers.shift(), self.settings_open || self.link.is_some());
+            }
+            Named::ArrowDown | Named::ArrowUp | Named::PageDown | Named::PageUp
+                if self.at_home() && self.link.is_none() =>
+            {
+                let by = match key {
+                    Named::ArrowDown => 60.0,
+                    Named::ArrowUp => -60.0,
+                    Named::PageDown => 300.0,
+                    _ => -300.0,
+                };
+                return operation::scroll_by(home::LIST, AbsoluteOffset { x: 0.0, y: by });
             }
             Named::Escape if self.link.is_some() => self.link = None,
             // Whatever the window asks over the rest, Enter is no answer to it and starts no game.
@@ -2430,13 +2447,28 @@ pub mod tests {
         answer(&mut launcher, "amy/red-hats", &found);
         assert!(launcher.link.is_none(), "the player said no");
 
-        launcher.link = Some(Page::Looking("amy/red-hats".into()));
+        opens(&mut launcher, "libretrv:pack/amy/red-hats");
+        press(&mut launcher, "Yes, show it", "link-yes");
+        assert!(matches!(&launcher.link, Some(Page::Looking(id)) if id == "amy/red-hats"));
+        assert!(launcher.mods.doing.is_empty() && !launcher.mods_open);
         look_at(&mut launcher, "link-looking", "");
         answer(&mut launcher, "eve/other", &found);
         assert!(matches!(launcher.link, Some(Page::Looking(_))));
         answer(&mut launcher, "amy/red-hats", &found);
         look_at(&mut launcher, "link-found", "");
         assert!(launcher.mods.doing.is_empty(), "nothing is added yet");
+        // While other mods are changed it waits, and the player's press is not lost.
+        launcher.mods.doing.insert("other".into());
+        let get = || Message::Link(Do::Get("Everything".into()));
+        assert_eq!(press(&mut launcher, "Get it", "link-found-busy"), 0);
+        let _ = launcher.update(get());
+        assert!(matches!(launcher.link, Some(Page::Pack(..))));
+        launcher.mods.doing.clear();
+        launcher.mods_of = Some("anna".into());
+        let _ = launcher.update(get());
+        assert!(launcher.link.is_none() && launcher.mods_open && launcher.mods_of.is_none());
+        assert!(launcher.mods.doing.contains("amy/red-hats"));
+        launcher.link = Some(Page::Pack("amy/red-hats".into(), found.clone()));
         escape(&mut launcher);
         assert!(launcher.link.is_none());
         launcher.link = Some(Page::Looking("amy/red-hats".into()));
@@ -2451,10 +2483,13 @@ pub mod tests {
         let mut launcher = ready(own.path());
         let ids: Vec<String> = (0..40).map(|n| format!("amy/hat-{n}")).collect();
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let (_, text) = share::tests::linked(&ids);
+        let (code, text) = share::tests::linked(&ids);
         opens(&mut launcher, &text);
         look_at(&mut launcher, "link-mods", "");
-        escape(&mut launcher);
+        press(&mut launcher, "Yes, show it", "link-mods-yes");
+        assert!(launcher.link.is_none() && launcher.mods_open);
+        let share = launcher.mods.share.as_ref().unwrap();
+        assert!(share.looks_up(&code) && launcher.mods.doing.is_empty());
         opens(&mut launcher, "libretrv:play");
         assert!(matches!(launcher.link, Some(Page::Bad)));
         look_at(&mut launcher, "link-bad", "");
@@ -2981,6 +3016,15 @@ pub mod tests {
         for shown in ["12 players online", "Gem Day", "Snowfest", "Lunar New Year"] {
             assert!(sees(&launcher, shown), "{shown}");
         }
+        keys::tests::each_look(|shade, size, look| {
+            let _ = launcher.update(Message::Shade(shade));
+            let theme = launcher.theme.clone();
+            let mut window = keys::tests::Window::new(view::view(&launcher), size);
+            window.end(home::LIST);
+            window.save(&theme, &format!("home-end-{look}"));
+        });
+        assert!(sees(&launcher, "Highest Delve Depth"));
+        assert!(sees(&launcher, "1. Amy, 2. Bert, 3. Cleo") && !sees(&launcher, "Nobody's"));
         assert!(!sees(&launcher, "A Sale") && !sees(&launcher, "Later Day"));
         // The fullest that the tabs get.
         launcher.newer = Some("2026.12.31".into());

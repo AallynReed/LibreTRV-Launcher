@@ -20,7 +20,7 @@ use crate::keys;
 use crate::look::{self, strong, words};
 use crate::mods::Variant;
 use crate::share;
-use crate::view::{Part, plain, plain_as};
+use crate::view::{Part, plain, plain_as, steady};
 
 const ASKED: &str = "--link";
 const SCHEME: &str = "libretrv:";
@@ -152,7 +152,8 @@ fn say(message: Message) -> app::Message {
     app::Message::Link(message)
 }
 
-pub fn view(page: &Page) -> Part<'_> {
+/// `ready` is whether a modpack can be added now.
+pub fn view(page: &Page, ready: bool) -> Part<'_> {
     let line = |text| words(text, 15.0, look::INK);
     let title = |text| strong(text, 20.0);
     let close = |label| row![plain(label, Some(say(Message::No)))];
@@ -167,7 +168,8 @@ pub fn view(page: &Page) -> Part<'_> {
                 Link::Pack(name) => t!("link.get_the_pack", name),
                 Link::Mods(_, ids) => {
                     let names = look::short(&ids.join(", "), 400);
-                    many!(ids.len(), "link.get_the_mods", count = ids.len(), names)
+                    let said = many!(ids.len(), "link.get_the_mods", count = ids.len(), names);
+                    said.replace("....", "...")
                 }
             };
             let inside = column![
@@ -192,7 +194,8 @@ pub fn view(page: &Page) -> Part<'_> {
                     strong(format!("{}, {count}", variant.label), 15.0),
                     words(variant.titles.join(", "), 13.0, look::INK_2),
                 ];
-                let get = plain(t!("link.get_it"), Some(say(Message::Get(variant.name.clone()))));
+                let press = ready.then(|| say(Message::Get(variant.name.clone())));
+                let get = steady(t!("link.get_it"), press);
                 let line = row![about.width(Length::Fill), get].spacing(16);
                 container(line.align_y(Alignment::Center)).padding([8, 14]).style(look::card).into()
             });

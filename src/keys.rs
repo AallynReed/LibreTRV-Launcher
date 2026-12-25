@@ -390,6 +390,13 @@ pub mod tests {
             self.at().is_some()
         }
 
+        /// Scrolls the list with this id to its end.
+        pub fn end(&mut self, id: &'static str) {
+            use iced::advanced::widget::operation::scrollable::{RelativeOffset, snap_to};
+            let end = RelativeOffset { x: None, y: Some(1.0) };
+            self.operate(snap_to::<()>(Id::new(id), end));
+        }
+
         /// Whether some widget took the key.
         pub fn tap(&mut self, key: Named) -> bool {
             let events: Vec<Event> = iced_test::simulator::tap_key(key, None).collect();

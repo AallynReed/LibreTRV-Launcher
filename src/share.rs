@@ -22,6 +22,9 @@ use crate::rules::{self, Rule};
 use crate::view::{Part, link, plain, steady};
 use crate::{assign, files, server};
 
+/// Where a code is looked up; nowhere in tests.
+const HUB: &str = if cfg!(test) { "http://127.0.0.1:9" } else { btt_core::KIWI_API_BASE };
+
 const START: &str = "TRV-MODS-1:";
 /// The most mods in a code, and the longest code.
 const MOST: usize = 100;
@@ -438,6 +441,13 @@ pub struct Share {
     asked: u64,
 }
 
+#[cfg(test)]
+impl Share {
+    pub fn looks_up(&self, code: &str) -> bool {
+        self.working && self.typed == code && self.plan.is_none()
+    }
+}
+
 fn say(message: Message) -> app::Message {
     app::Message::Mods(mods::Message::Share(message))
 }
@@ -515,7 +525,7 @@ pub fn update(mods: &mut Mods, message: Message) -> Task<app::Message> {
                     mine.retain(|one| !one.workshop);
                     mine
                 });
-                let plan = mine.and_then(|mine| look(btt_core::KIWI_API_BASE, &code, mine));
+                let plan = mine.and_then(|mine| look(HUB, &code, mine));
                 say(Message::Looked(asked, plan))
             });
         }

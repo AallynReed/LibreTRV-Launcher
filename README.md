@@ -32,7 +32,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - It dresses for the season or the event that the server names, with what falls over the banner standing still while a game runs, while another window is in front, and when Windows shows no animations. Settings has every theme, and none.
 - Settings has dark and light colours, or those of Windows, and three text sizes. The window opens where it was and as large as it was.
 - It speaks German, English, Spanish, French, European Portuguese, Russian, Thai, Simplified Chinese, Japanese and Korean: the language of Windows, or the one picked in Settings. What the server and the mod sites write stays as they wrote it.
-- Tab and Shift+Tab go through everything that can be pressed, and Enter or the space bar presses it.
+- Tab and Shift+Tab go through everything that can be pressed, and Enter or the space bar presses it. The arrow and page keys scroll the Home tab.
 - Only one launcher runs at a time: starting it again shows the one that is open.
 - Settings can show "Playing on" and the server's name on Discord while a game runs. It is off until you turn it on, goes over Discord's own pipe on this PC, and is there only for a server with a `discord_app`.
 - Settings can add more servers. Each has its own accounts and its own game folder, tabs at the top go from one to the other, and their games run side by side.

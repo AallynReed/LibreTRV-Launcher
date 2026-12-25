@@ -27,7 +27,7 @@ const BELOW: f32 = 276.0;
 
 pub fn view(app: &Launcher) -> Part<'_> {
     match &app.link {
-        Some(asked) => stack![page(app), asked_link::view(asked)].into(),
+        Some(asked) => stack![page(app), asked_link::view(asked, app.mods.doing.is_empty())].into(),
         None => page(app),
     }
 }

@@ -581,6 +581,9 @@ impl Mods {
             Message::GetPack(id, Some(variant)) => {
                 self.choosing = None;
                 return self.change(id.clone(), move |folder| {
+                    if cfg!(test) {
+                        return Ok(None);
+                    }
                     // Read again: the list may not be there yet when a link asks.
                     let mut locked = mine(folder)?;
                     locked.retain(|one| one.locked);
