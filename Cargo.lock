@@ -2021,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "libretrv-launcher"
-version = "2026.12.12-alpha"
+version = "2026.12.13-alpha"
 dependencies = [
  "btt-core",
  "chrono",
