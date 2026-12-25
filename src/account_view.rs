@@ -193,6 +193,7 @@ fn sections<'a>(app: &'a Launcher, info: &ServerInfo, of: &'a str, about: &'a Ab
         .push(new_password(page))
         .push(about.two_factor_on.then(|| two_factor(page, about)))
         .push((about.mails || about.email.is_some()).then(|| email(page, about)))
+        .push(about.public_profile.map(|public| privacy(page, public, about.off_boards)))
         .push(apps(page, about))
         .push(data(page))
         .push(delete(page, about))
@@ -478,6 +479,39 @@ fn email<'a>(page: &'a Page, about: &'a About) -> Part<'a> {
     parts.extend(under(page, act));
     let label = if about.email.is_some() { "Change address" } else { "Add an address" };
     section("Email", about.mails.then(|| unfolds(page, act, label)), parts)
+}
+
+/// What others see of the player outside the game.
+fn privacy(page: &Page, public: bool, off: bool) -> Part<'_> {
+    let (profile, boards) = (Act::Profile(!public), Act::OffBoards(!off));
+    let shown =
+        if public { "Anyone may see your profile." } else { "Nobody else sees your profile." };
+    let listed =
+        if off { "Public leaderboards leave you off." } else { "Public leaderboards show you." };
+    let line = |id, said, act, label| {
+        row![
+            container(caption(said)).width(Length::Fill),
+            plain_as(String::from(id), label, page.may(act).then_some(send(Do::Do(act))))
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center)
+        .into()
+    };
+    let mut parts = vec![
+        caption(
+            "Your profile is your In-Game Name, account number, classes, mastery, power rank and club. The leaderboards in the game always have you.",
+        ),
+        line(
+            "account-profile",
+            shown,
+            profile,
+            if public { "Hide it" } else { "Show it to anyone" },
+        ),
+        line("account-boards", listed, boards, if off { "Put me on them" } else { "Leave me off" }),
+    ];
+    parts.extend(under(page, profile));
+    parts.extend(under(page, boards));
+    section("Privacy", None, parts)
 }
 
 fn apps<'a>(page: &'a Page, about: &'a About) -> Part<'a> {

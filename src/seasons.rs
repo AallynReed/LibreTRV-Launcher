@@ -16,10 +16,10 @@ pub struct Falls {
     pub sway: f32,
 }
 
-const SNOW: Option<Falls> = falls([0xffffff, 0xf4f8fb, 0xffffff], 4.0, 22.0, 10.0);
-const PETALS: Option<Falls> = falls([0xf0b4c8, 0xf8d3df, 0xe59ab4], 5.0, 26.0, 26.0);
-const LEAVES: Option<Falls> = falls([0xb8452f, 0xcf6a35, 0xdd9145], 6.0, 30.0, 30.0);
-const HEARTS: Option<Falls> = falls([0xf58ac9, 0xffb5dd, 0xe86bb4], 5.0, 22.0, 14.0);
+const SNOW: Option<Falls> = falls([0xffffff, 0xf4f8fb, 0xffffff], 7.0, 24.0, 12.0);
+const PETALS: Option<Falls> = falls([0xf0b4c8, 0xf8d3df, 0xe59ab4], 7.0, 26.0, 26.0);
+const LEAVES: Option<Falls> = falls([0xb8452f, 0xcf6a35, 0xdd9145], 8.0, 30.0, 30.0);
+const HEARTS: Option<Falls> = falls([0xf58ac9, 0xffb5dd, 0xe86bb4], 7.0, 22.0, 14.0);
 
 const fn falls(colours: [u32; 3], size: f32, speed: f32, sway: f32) -> Option<Falls> {
     let [a, b, c] = colours;

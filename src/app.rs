@@ -2374,7 +2374,7 @@ pub mod tests {
     const ABOUT: &str = r#"{"number": 41, "login_name": "anna", "name": "Hero_One",
         "called": "Hero_One", "approved": true, "member_since": 1750000000, "last_login": 1766000000,
         "mastery": 212, "credits": 1250, "cubits": 48210, "mails": true,
-        "email": "player@example.org", "two_factor_on": true,
+        "email": "player@example.org", "two_factor_on": true, "public_profile": false,
         "clubs": [{"name": "Example Club", "rank": "Officer"}],
         "logins": [{"made": 1766000000, "address": "2001:db8:1234:5678:9abc:def0:1234:5678",
             "first_used": null, "ends": 4000000000}],

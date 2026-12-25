@@ -68,9 +68,8 @@ fn banner(app: &Launcher) -> Part<'_> {
                 .content_fit(ContentFit::Cover)
                 .width(Length::Fill)
                 .height(Length::Fill);
-            let falls = app.season.filter(|season| season.falls.is_some());
-            let falls = falls.map(|season| scene(season, false, app.light, app.moves()));
-            stack![picture].push(falls).into()
+            let scene = app.season.map(|season| scene(season, false, app.light, app.moves()));
+            stack![picture].push(scene).into()
         }
         None => {
             let name = app.info.as_ref().map_or("LibreTRV", |info| &info.name);

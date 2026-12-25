@@ -89,6 +89,10 @@ pub enum Act {
     TurnOn,
     Recovery,
     TurnOff,
+    /// Shows the profile to anyone or to nobody.
+    Profile(bool),
+    /// Leaves the account off the public leaderboards, or not.
+    OffBoards(bool),
     /// Takes back what the app of this number may see.
     Withdraw(i64),
     Data,
@@ -111,6 +115,7 @@ impl Act {
             Self::TurnOn => "/two-factor/code",
             Self::Recovery => "/two-factor/recovery",
             Self::TurnOff => "/two-factor/off",
+            Self::Profile(_) | Self::OffBoards(_) => "/privacy",
             Self::Withdraw(_) => "/apps/withdraw",
             Self::Data => "/data",
             Self::Delete => "/delete",
@@ -145,6 +150,8 @@ impl Act {
             Self::Delete => &[Field::Password, Field::Confirm],
             Self::Show
             | Self::Everywhere
+            | Self::Profile(_)
+            | Self::OffBoards(_)
             | Self::Withdraw(_)
             | Self::Data
             | Self::DeleteCode
@@ -197,6 +204,9 @@ pub struct About {
     /// Whether the server lets accounts have 2FA.
     pub two_factor_on: bool,
     pub two_factor: Option<TwoFactor>,
+    /// Whether anyone may see the profile; an older server does not say.
+    pub public_profile: Option<bool>,
+    pub off_boards: bool,
     pub apps: Vec<Grant>,
     pub pages: Vec<SitePage>,
 }
@@ -650,6 +660,21 @@ impl Page {
             }
             Act::TurnOn => vec![typed("code", Field::SetUp)],
             Act::Recovery | Act::TurnOff => vec![password],
+            Act::Profile(_) | Act::OffBoards(_) => {
+                let about = self.about.as_ref();
+                let mut public = about.and_then(|about| about.public_profile).unwrap_or_default();
+                let mut off = about.is_some_and(|about| about.off_boards);
+                match act {
+                    Act::Profile(on) => public = on,
+                    Act::OffBoards(on) => off = on,
+                    _ => {}
+                }
+                let on = [("public_profile", public), ("off_boards", off)];
+                on.into_iter()
+                    .filter(|(_, on)| *on)
+                    .map(|(name, _)| given(name, "1".into()))
+                    .collect()
+            }
             Act::Withdraw(app) => vec![given("app", app.to_string())],
             Act::Delete => {
                 vec![password, typed("name", Field::Confirm), typed("code", Field::Code)]
@@ -1025,6 +1050,24 @@ mod tests {
         let refused = download(&agent, &info, "s1", &file);
         assert!(matches!(refused, Err(Refusal::Answered(no)) if no.outcome() == "signed_out"));
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn one_privacy_choice_keeps_the_other() {
+        let about = |public, off| About {
+            public_profile: Some(public),
+            off_boards: off,
+            ..About::default()
+        };
+        let sent = |about, act| {
+            let mut page = Page::default();
+            page.about = Some(Box::new(about));
+            page.form(act).into_iter().map(|(name, _)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(sent(about(false, true), Act::Profile(true)), ["public_profile", "off_boards"]);
+        assert_eq!(sent(about(true, true), Act::Profile(false)), ["off_boards"]);
+        assert_eq!(sent(about(true, true), Act::OffBoards(false)), ["public_profile"]);
+        assert!(sent(about(true, false), Act::Profile(false)).is_empty());
     }
 
     #[test]

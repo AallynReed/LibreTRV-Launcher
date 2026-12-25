@@ -11,14 +11,14 @@ use crate::look::mix;
 use crate::seasons::{Falls, Season};
 
 const FRAME: Duration = Duration::from_millis(80);
-const PIECES: u32 = 36;
+const PIECES: u32 = 64;
 /// The width of a block of land.
 const BLOCK: f32 = 40.0;
 
 pub struct Scene {
     season: &'static Season,
-    /// Whether the land is drawn: not over a picture.
-    land: bool,
+    /// Whether the land has hills; over a picture it is a low strip.
+    hills: bool,
     light: bool,
     moves: bool,
 }
@@ -26,11 +26,11 @@ pub struct Scene {
 /// The scene of `season`, which `moves` or stands still.
 pub fn scene<'a, Message: 'a>(
     season: &'static Season,
-    land: bool,
+    hills: bool,
     light: bool,
     moves: bool,
 ) -> Element<'a, Message> {
-    Element::new(Scene { season, land, light, moves })
+    Element::new(Scene { season, hills, light, moves })
 }
 
 #[derive(Default)]
@@ -119,16 +119,24 @@ impl<Message> Widget<Message, Theme, Renderer> for Scene {
             renderer.fill_quad(renderer::Quad { bounds, ..renderer::Quad::default() }, colour);
         };
         renderer.with_layer(bounds, |renderer| {
-            if self.land {
-                let night =
-                    |colour| if self.light { colour } else { mix(colour, Color::BLACK, 0.45) };
+            {
+                // Over a picture the land is lit as the picture is.
+                let dim = match (self.light, self.hills) {
+                    (true, _) => 0.0,
+                    (false, true) => 0.45,
+                    (false, false) => 0.12,
+                };
+                let night = |colour| mix(colour, Color::BLACK, dim);
                 let columns = (bounds.width / BLOCK).ceil() as u32;
                 for n in 0..columns {
                     // Two slow waves make hills, which end on whole steps.
                     let at = n as f32;
                     let hill = (at * 0.42).sin() + (at * 0.17 + 1.0).sin();
-                    let height = 34.0 + (hill * 1.5).round() * 8.0;
-                    let layers = [(0.0, 8.0), (8.0, 12.0), (20.0, height)];
+                    let (height, top, under) = match self.hills {
+                        true => (34.0 + (hill * 1.5).round() * 8.0, 8.0, 12.0),
+                        false => (22.0 + hill.round() * 6.0, 6.0, 5.0),
+                    };
+                    let layers = [(0.0, top), (top, under), (top + under, height)];
                     for ((from, tall), colour) in layers.into_iter().zip(self.season.land) {
                         let part = Rectangle {
                             x: bounds.x + at * BLOCK,
@@ -145,7 +153,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Scene {
                 let moved = tree.state.downcast_ref::<State>().moved;
                 for n in 0..PIECES {
                     let colour = falls.colours[n as usize % falls.colours.len()];
-                    let colour = Color { a: 0.55 + 0.4 * chance(n + 900), ..colour };
+                    let colour = Color { a: 0.75 + 0.25 * chance(n + 900), ..colour };
                     block(renderer, piece(falls, n, moved, bounds), colour);
                 }
             }
