@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use ureq::Agent;
 use zeroize::Zeroizing;
 
@@ -108,9 +108,69 @@ fn read_answer(status: u16, text: &str) -> Result<SignedIn, Refused> {
     }
 }
 
-/// A game that this launcher started.
+enum Process {
+    Own(Child),
+    /// One that an earlier launcher started.
+    Found(Trace),
+}
+
+/// A running game as the launcher remembers it past its own end.
+#[derive(Clone, Serialize, Deserialize)]
+struct Trace {
+    name: String,
+    id: u32,
+    started: u64,
+}
+
+impl Trace {
+    fn of(name: &str, id: u32) -> Option<Self> {
+        Some(Self { name: name.to_owned(), id, started: started(id)? })
+    }
+
+    fn runs(&self) -> bool {
+        started(self.id) == Some(self.started)
+    }
+}
+
+/// When the program `id` started, none when it does not run.
+fn started(id: u32) -> Option<u64> {
+    let id = sysinfo::Pid::from_u32(id);
+    let mut system = sysinfo::System::new().ok()?;
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[id]), true);
+    system.process(id).map(sysinfo::Process::start_time)
+}
+
+const GAMES: &str = "games.json";
+
+/// Writes down which games run, for the next launcher.
+pub fn remember(own: &Path, games: &[Game]) {
+    let traces: Vec<Trace> = games
+        .iter()
+        .filter_map(|game| match &game.process {
+            Process::Own(child) => Trace::of(&game.name, child.id()),
+            Process::Found(trace) => Some(trace.clone()),
+        })
+        .collect();
+    let _ = fs::write(own.join(GAMES), serde_json::to_vec(&traces).unwrap_or_default());
+}
+
+/// The games of an earlier launcher that still run.
+pub fn running(own: &Path) -> Vec<Game> {
+    let text = fs::read(own.join(GAMES)).unwrap_or_default();
+    let traces: Vec<Trace> = serde_json::from_slice(&text).unwrap_or_default();
+    let found = traces.into_iter().filter(Trace::runs).map(|trace| Game {
+        name: trace.name.clone(),
+        process: Process::Found(trace),
+        ticket: None,
+        since: Instant::now().checked_sub(TICKET_STAYS).unwrap_or_else(Instant::now),
+    });
+    found.collect()
+}
+
+/// A game and the account that plays it.
 pub struct Game {
-    child: Child,
+    pub name: String,
+    process: Process,
     ticket: Option<PathBuf>,
     since: Instant,
 }
@@ -118,7 +178,10 @@ pub struct Game {
 impl Game {
     /// Whether the game still runs. The ticket's file goes once the game has had time to read it.
     pub fn runs(&mut self) -> bool {
-        let runs = matches!(self.child.try_wait(), Ok(None));
+        let runs = match &mut self.process {
+            Process::Own(child) => matches!(child.try_wait(), Ok(None)),
+            Process::Found(trace) => trace.runs(),
+        };
         if !runs || self.since.elapsed() > TICKET_STAYS {
             self.forget();
         }
@@ -145,12 +208,12 @@ impl Drop for Game {
     }
 }
 
-/// Starts the game in `folder` with `ticket`, its files in `own`, the launcher's data folder.
+/// Starts the game in `folder` for `signed`, its files in `own`, the launcher's data folder.
 pub fn start(
     folder: &Path,
     own: &Path,
     info: &ServerInfo,
-    ticket: &Ticket,
+    signed: &SignedIn,
 ) -> Result<Game, String> {
     let exe = folder.join(EXE);
     if !exe.is_file() {
@@ -167,11 +230,16 @@ pub fn start(
         }
         None => None,
     };
-    let file = write_ticket(own, ticket).map_err(failed)?;
+    let file = write_ticket(own, &signed.ticket).map_err(failed)?;
     let child =
         Command::new(&exe).current_dir(folder).args(arguments(info, key.as_deref(), &file)).spawn();
     match child {
-        Ok(child) => Ok(Game { child, ticket: Some(file), since: Instant::now() }),
+        Ok(child) => Ok(Game {
+            name: signed.name.clone(),
+            process: Process::Own(child),
+            ticket: Some(file),
+            since: Instant::now(),
+        }),
         Err(error) => {
             let _ = fs::remove_file(&file);
             Err(failed(error))
@@ -213,6 +281,21 @@ pub fn sweep(own: &Path) {
         if old && name.to_string_lossy().starts_with(TICKET_PREFIX) {
             let _ = fs::remove_file(entry.path());
         }
+    }
+}
+
+#[cfg(test)]
+pub fn signed(name: &str) -> SignedIn {
+    SignedIn { name: name.into(), ticket: Ticket(Zeroizing::new(String::new())), token: None }
+}
+
+#[cfg(test)]
+impl Game {
+    /// A game that this test itself plays.
+    pub fn running(name: &str) -> Self {
+        let trace = Trace::of(name, std::process::id()).unwrap();
+        let process = Process::Found(trace);
+        Self { name: name.into(), process, ticket: None, since: Instant::now() }
     }
 }
 
@@ -289,9 +372,21 @@ mod tests {
     #[test]
     fn a_missing_game_is_told() {
         let dir = tempfile::tempdir().unwrap();
-        let ticket = Ticket(Zeroizing::new(String::new()));
-        let told = start(dir.path(), dir.path(), &info(None), &ticket).err().unwrap();
+        let told = start(dir.path(), dir.path(), &info(None), &signed("a")).err().unwrap();
         assert!(told.contains(EXE));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn running_games_are_found_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut gone = Game::running("b");
+        if let Process::Found(trace) = &mut gone.process {
+            trace.started -= 60;
+        }
+        remember(dir.path(), &[Game::running("a"), gone]);
+        let mut found = running(dir.path());
+        assert_eq!(found.iter().map(|game| game.name.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert!(found[0].runs());
     }
 }

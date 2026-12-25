@@ -18,13 +18,21 @@ pub struct Settings {
     pub folder: Option<PathBuf>,
     /// The name of the last sign-in. The password is never kept.
     pub name: String,
+    /// The accounts whose sign-in is kept.
+    pub accounts: Vec<Account>,
     /// Whether the next sign-in is kept (`crate::kept`).
     pub keep: bool,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub server: String,
+    pub name: String,
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        Self { server: None, folder: None, name: String::new(), keep: true }
+        Self { server: None, folder: None, name: String::new(), accounts: Vec::new(), keep: true }
     }
 }
 
@@ -54,6 +62,22 @@ impl Settings {
         let beside = fs::read_to_string(beside).ok();
         let given = [beside.as_deref(), option_env!("LIBRETRV_SERVER"), self.server.as_deref()];
         given.into_iter().flatten().find_map(first_address)
+    }
+
+    /// The names of the accounts kept for `server`.
+    pub fn accounts(&self, server: &str) -> impl Iterator<Item = &str> {
+        let here = self.accounts.iter().filter(move |account| account.server == server);
+        here.map(|account| account.name.as_str())
+    }
+
+    pub fn add_account(&mut self, server: &str, name: &str) {
+        if !self.accounts(server).any(|kept| kept == name) {
+            self.accounts.push(Account { server: server.to_owned(), name: name.to_owned() });
+        }
+    }
+
+    pub fn drop_account(&mut self, server: &str, name: &str) {
+        self.accounts.retain(|account| account.server != server || account.name != name);
     }
 
     pub fn game_folder(&self, own: &Path) -> PathBuf {
@@ -107,7 +131,15 @@ mod tests {
     fn settings_come_back_as_saved() {
         let dir = tempfile::tempdir().unwrap();
         let folder = Some(PathBuf::from("D:/Games/Example"));
-        let kept = Settings { server: None, folder, name: "someone".into(), keep: false };
+        let mut kept =
+            Settings { folder, name: "someone".into(), keep: false, ..Settings::default() };
+        kept.add_account("https://example.org", "someone");
+        kept.add_account("https://example.org", "someone");
+        kept.add_account("https://other.example.org", "another");
+        assert_eq!(kept.accounts("https://example.org").collect::<Vec<_>>(), ["someone"]);
+        kept.drop_account("https://other.example.org", "someone");
+        kept.drop_account("https://other.example.org", "another");
+        assert_eq!(kept.accounts.len(), 1);
         kept.save(dir.path()).unwrap();
         assert!(Settings::load(dir.path()) == kept);
         fs::write(dir.path().join("launcher.json"), "{").unwrap();

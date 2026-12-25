@@ -15,10 +15,11 @@ use ureq::Agent;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::files::{self, FileList, Progress};
+use crate::mods::{self, Mods};
 use crate::play::{self, Game, Refused, SignedIn};
 use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings};
-use crate::{kept, look, update, view};
+use crate::{kept, look, one, update, view};
 
 /// A sign-in is good for 12 hours on the server; the launcher asks again a little before.
 const SIGN_IN_LASTS: Duration = Duration::from_secs(11 * 3600);
@@ -52,9 +53,15 @@ pub enum Message {
     PasswordTyped(String),
     Keep(bool),
     SignIn,
-    SignOut,
+    Play(String),
+    SignOut(String),
+    AddAccount,
+    ShowAccounts,
+    Called,
     Main,
     OpenSettings,
+    ShowMods(bool),
+    Mods(mods::Message),
     CloseSettings,
     ChooseFolder,
     CheckAll,
@@ -96,7 +103,7 @@ pub enum Place {
     SignIn,
 }
 
-/// Who is signed in.
+/// A sign-in that is not kept, for as long as the launcher runs.
 struct Session {
     signed: SignedIn,
     since: Instant,
@@ -119,13 +126,19 @@ pub struct Launcher {
     pub name: String,
     pub password: String,
     pub signing_in: bool,
-    session: Option<Session>,
+    passing: Vec<Session>,
+    /// The account whose kept sign-in is being used right now.
+    pub resuming: Option<String>,
+    /// The sign-in form is open though there are accounts.
+    adding: bool,
     /// Starts the game as soon as the sign-in is there.
     then_play: bool,
-    pub game: Option<Game>,
+    pub games: Vec<Game>,
     /// What went wrong last, and where the window shows it.
     pub trouble: Option<(Place, String)>,
     pub settings_open: bool,
+    pub mods_open: bool,
+    pub mods: Mods,
 }
 
 impl Launcher {
@@ -133,8 +146,14 @@ impl Launcher {
         let own = settings::own_folder();
         play::sweep(&own);
         update::sweep();
+        let mut launcher = Self::new(own);
+        let task = launcher.ask_server();
+        (launcher, task)
+    }
+
+    fn new(own: PathBuf) -> Self {
         let settings = Settings::load(&own);
-        let mut launcher = Self {
+        Self {
             agent: server::agent(),
             server: settings.server(),
             typed_server: String::new(),
@@ -147,16 +166,18 @@ impl Launcher {
             name: settings.name.clone(),
             password: String::new(),
             signing_in: false,
-            session: None,
+            passing: Vec::new(),
+            resuming: None,
+            adding: false,
             then_play: false,
-            game: None,
+            games: play::running(&own),
             trouble: None,
             settings_open: false,
+            mods_open: false,
+            mods: Mods::new(),
             own,
             settings,
-        };
-        let task = launcher.ask_server();
-        (launcher, task)
+        }
     }
 
     fn title(&self) -> String {
@@ -167,19 +188,20 @@ impl Launcher {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let turns = if self.banners.len() > 1 && self.game.is_none() {
+        let turns = if self.banners.len() > 1 && self.games.is_empty() {
             Subscription::run(|| ticks(8000)).map(|()| Message::NextBanner)
         } else {
             Subscription::none()
         };
         let ticks = if self.busy() {
             Subscription::run(|| ticks(100)).map(|()| Message::Tick)
-        } else if self.game.is_some() {
+        } else if !self.games.is_empty() {
             Subscription::run(|| ticks(1000)).map(|()| Message::Tick)
         } else {
             Subscription::none()
         };
-        Subscription::batch([ticks, turns, keyboard::listen().map(Message::Key)])
+        let calls = Subscription::run(one::calls).map(|()| Message::Called);
+        Subscription::batch([ticks, turns, calls, keyboard::listen().map(Message::Key)])
     }
 
     pub fn folder(&self) -> PathBuf {
@@ -188,17 +210,6 @@ impl Launcher {
 
     pub fn busy(&self) -> bool {
         matches!(self.files, Files::Checking | Files::Fetching)
-    }
-
-    pub fn signed_in(&self) -> bool {
-        let session = self.session.as_ref();
-        session.is_some_and(|session| {
-            session.signed.token.is_some() || session.since.elapsed() < SIGN_IN_LASTS
-        })
-    }
-
-    pub fn player(&self) -> &str {
-        self.session.as_ref().map_or(&self.settings.name, |session| &session.signed.name)
     }
 
     pub fn typed_both(&self) -> bool {
@@ -295,12 +306,13 @@ impl Launcher {
         })
     }
 
-    /// Signs in with the kept sign-in `token`.
-    fn resume(&mut self, token: Zeroizing<String>) -> Task<Message> {
+    /// Signs in to the account `name` with its kept sign-in `token`.
+    fn resume(&mut self, name: String, token: Zeroizing<String>) -> Task<Message> {
         let Some(info) = self.info.clone() else {
             return Task::none();
         };
         self.signing_in = true;
+        self.resuming = Some(name);
         let agent = self.agent.clone();
         work(move || {
             let answer = play::resume(&agent, &info, &token).map(|signed| {
@@ -311,45 +323,92 @@ impl Launcher {
         })
     }
 
-    fn sign_out(&mut self) -> Task<Message> {
-        self.then_play = false;
-        let token = self.session.take().and_then(|session| session.signed.token);
+    /// Forgets the sign-in of the account `name`, here and on the server.
+    fn sign_out(&mut self, name: &str) {
+        self.trouble = None;
+        self.passing.retain(|session| session.signed.name != name);
+        let token = kept::load(self.server.as_deref().unwrap_or_default(), name);
         if let (Some(token), Some(info)) = (token, self.info.clone()) {
             let agent = self.agent.clone();
             std::thread::spawn(move || play::sign_out(&agent, &info, &token));
-            self.forget();
         }
-        operation::focus("password")
+        self.forget(name);
     }
 
-    fn forget(&mut self) {
-        let server = self.server.as_deref().unwrap_or_default();
-        if let Err(why) = kept::forget(server) {
+    fn forget(&mut self, name: &str) {
+        let server = self.server.clone().unwrap_or_default();
+        self.settings.drop_account(&server, name);
+        self.save();
+        if let Err(why) = kept::forget(&server, name) {
             self.trouble = Some((Place::SignIn, why));
         }
     }
 
-    /// Starts the game, on a new ticket when the sign-in is kept: a ticket holds only for the
-    /// address it was asked from, and for some hours.
-    fn play(&mut self) -> Task<Message> {
-        let token = self.session.as_ref().and_then(|session| session.signed.token.clone());
-        match token {
-            Some(token) => {
-                self.then_play = true;
-                self.resume(token)
+    /// The accounts that are signed in or in the game.
+    pub fn accounts(&self) -> Vec<&str> {
+        let kept = self.settings.accounts(self.server.as_deref().unwrap_or_default());
+        let good = self.passing.iter().filter(|session| session.since.elapsed() < SIGN_IN_LASTS);
+        let passing = good.map(|session| session.signed.name.as_str());
+        let playing = self.games.iter().map(|game| game.name.as_str());
+        let mut names: Vec<&str> = Vec::new();
+        for name in kept.chain(passing).chain(playing) {
+            if !names.contains(&name) {
+                names.push(name);
             }
-            None => self.start(),
         }
+        names
     }
 
-    fn start(&mut self) -> Task<Message> {
-        let (Some(info), Some(session)) = (&self.info, &self.session) else {
+    /// Whether the window asks for a name and password, not for one of the accounts.
+    pub fn asks_name(&self) -> bool {
+        self.adding || self.accounts().is_empty()
+    }
+
+    pub fn plays(&self, name: &str) -> bool {
+        self.games.iter().any(|game| game.name == name)
+    }
+
+    /// The account that the main button plays: the last one used, or the first.
+    pub fn chosen(&self) -> Option<&str> {
+        let names = self.accounts();
+        names.iter().find(|name| **name == self.settings.name).or(names.first()).copied()
+    }
+
+    /// Starts the game for the account `name`, on a new ticket when its sign-in is kept: a ticket
+    /// holds only for the address it was asked from, and for some hours.
+    fn play(&mut self, name: String) -> Task<Message> {
+        let ready = matches!(self.files, Files::Ready) && self.info.is_some();
+        if !ready || self.signing_in || self.plays(&name) {
+            return Task::none();
+        }
+        self.trouble = None;
+        if let Some(token) = kept::load(self.server.as_deref().unwrap_or_default(), &name) {
+            self.then_play = true;
+            return self.resume(name, token);
+        }
+        let passing = self.passing.iter().find(|session| session.signed.name == name);
+        if let Some(signed) = passing.map(|session| session.signed.clone()) {
+            return self.start(&signed);
+        }
+        self.forget(&name);
+        self.name = name;
+        self.adding = true;
+        let why = "Type this account's password once more.";
+        self.fail(Place::SignIn, why.into()).chain(operation::focus("password"))
+    }
+
+    fn start(&mut self, signed: &SignedIn) -> Task<Message> {
+        let Some(info) = &self.info else {
             return Task::none();
         };
-        match play::start(&self.folder(), &self.own, info, &session.signed.ticket) {
+        match play::start(&self.folder(), &self.own, info, signed) {
             Ok(game) => {
                 self.trouble = None;
-                self.game = Some(game);
+                self.games.push(game);
+                play::remember(&self.own, &self.games);
+                if self.accounts().len() > 1 {
+                    return Task::none();
+                }
                 window::latest().and_then(|id| window::minimize(id, true))
             }
             Err(why) => self.fail(Place::Files, why),
@@ -358,7 +417,7 @@ impl Launcher {
 
     /// The main button, whatever it says.
     fn main(&mut self) -> Task<Message> {
-        if self.asking || self.updating || self.signing_in || self.game.is_some() {
+        if self.asking || self.updating || self.signing_in {
             return Task::none();
         }
         if self.info.is_none() {
@@ -370,6 +429,9 @@ impl Launcher {
                 self.trouble = None;
                 self.check(false)
             }
+            Files::Lacking(..) if !self.games.is_empty() => {
+                self.fail(Place::Files, "Close the game first, then update it.".into())
+            }
             Files::Lacking(list, _) => {
                 let list = Arc::clone(list);
                 self.fetch(list)
@@ -378,11 +440,14 @@ impl Launcher {
                 self.progress.stop.store(true, Ordering::Relaxed);
                 Task::none()
             }
-            Files::Ready if self.signed_in() => self.play(),
-            Files::Ready => {
+            Files::Ready if self.asks_name() => {
                 self.then_play = true;
                 self.sign_in()
             }
+            Files::Ready => match self.chosen().map(str::to_owned) {
+                Some(name) => self.play(name),
+                None => Task::none(),
+            },
         }
     }
 
@@ -407,8 +472,32 @@ impl Launcher {
                 self.settings.keep = keep;
                 self.save();
             }
-            Message::SignOut => return self.sign_out(),
+            Message::Play(name) => return self.play(name),
+            Message::SignOut(name) => self.sign_out(&name),
+            Message::ShowAccounts => {
+                self.trouble = None;
+                self.adding = false;
+            }
+            Message::Called => {
+                return window::latest().and_then(|id| {
+                    Task::batch([window::minimize(id, false), window::gain_focus(id)])
+                });
+            }
+            Message::AddAccount => {
+                self.trouble = None;
+                self.adding = true;
+                self.name.clear();
+                self.password.zeroize();
+                return operation::focus("name");
+            }
             Message::Main => return self.main(),
+            Message::ShowMods(show) => {
+                self.mods_open = show;
+                if show && self.folder().join(play::EXE).is_file() {
+                    return self.mods.open(self.folder());
+                }
+            }
+            Message::Mods(message) => return self.mods.update(message),
             Message::OpenSettings => self.settings_open = true,
             Message::CloseSettings => self.settings_open = false,
             Message::ChooseFolder => {
@@ -514,16 +603,22 @@ impl Launcher {
             })
         });
         self.info = Some(info);
-        let kept = kept::load(self.server.as_deref().unwrap_or_default());
-        let resume = kept.map_or_else(Task::none, |token| self.resume(token));
+        let (server, name) = (self.server.clone().unwrap_or_default(), self.settings.name.clone());
+        if kept::adopt(&server, &name) {
+            self.settings.add_account(&server, &name);
+            self.save();
+        }
         let first = if self.name.is_empty() { "name" } else { "password" };
         let banner = banner.unwrap_or_else(Task::none);
-        Task::batch([banner, resume, self.check(false), operation::focus(first)])
+        Task::batch([banner, self.check(false), operation::focus(first)])
     }
 
     /// Forgets the typed server and its sign-in, and asks for another.
     fn leave_server(&mut self) -> Task<Message> {
-        let _ = self.sign_out();
+        let accounts: Vec<String> = self.accounts().into_iter().map(str::to_owned).collect();
+        for name in accounts {
+            self.sign_out(&name);
+        }
         self.settings.server = None;
         self.save();
         (self.server, self.info) = (None, None);
@@ -535,6 +630,7 @@ impl Launcher {
 
     fn sign_in_answered(&mut self, answer: Result<Box<SignedIn>, Refused>) -> Task<Message> {
         self.signing_in = false;
+        let resuming = self.resuming.take();
         let play = std::mem::take(&mut self.then_play);
         let signed = match answer {
             Ok(signed) => *signed,
@@ -542,44 +638,55 @@ impl Launcher {
                 let why = match refused {
                     Refused::Failed(why) => why,
                     Refused::Told(why) => {
-                        self.session = None;
-                        self.forget();
+                        if let Some(name) = resuming {
+                            self.forget(&name);
+                            self.name = name;
+                            self.adding = true;
+                        }
                         why
                     }
                 };
                 return self.fail(Place::SignIn, why).chain(operation::focus("password"));
             }
         };
+        self.adding = false;
         self.password.zeroize();
         self.trouble = None;
-        self.name = signed.name.clone();
+        self.name.clear();
         self.settings.name = signed.name.clone();
         self.save();
         if let Some(token) = &signed.token {
-            let server = self.server.as_deref().unwrap_or_default();
-            if let Err(why) = kept::save(server, token) {
-                self.trouble = Some((Place::Files, why));
+            let server = self.server.clone().unwrap_or_default();
+            match kept::save(&server, &signed.name, token) {
+                Ok(()) => {
+                    self.settings.add_account(&server, &signed.name);
+                    self.save();
+                }
+                Err(why) => self.trouble = Some((Place::Files, why)),
             }
+        } else {
+            self.passing.retain(|session| session.signed.name != signed.name);
+            self.passing.push(Session { signed: signed.clone(), since: Instant::now() });
         }
-        self.session = Some(Session { signed, since: Instant::now() });
-        if play && matches!(self.files, Files::Ready) {
-            return self.start();
+        if play && matches!(self.files, Files::Ready) && !self.plays(&signed.name) {
+            return self.start(&signed);
         }
         Task::none()
     }
 
     fn tick(&mut self) -> Task<Message> {
-        let Some(game) = &mut self.game else {
-            return Task::none();
-        };
-        if game.runs() {
+        let ended: Vec<Game> = self.games.extract_if(.., |game| !game.runs()).collect();
+        if ended.is_empty() {
             return Task::none();
         }
-        let soon = game.age() < TOO_SOON;
-        self.game = None;
-        if soon {
-            let why = "The game closed right after it started.";
-            self.trouble = Some((Place::Files, why.into()));
+        play::remember(&self.own, &self.games);
+        let soon = ended.iter().find(|game| game.age() < TOO_SOON);
+        if let Some(game) = soon {
+            let why = format!("The game of {} closed right after it started.", game.name);
+            self.trouble = Some((Place::Files, why));
+        }
+        if soon.is_none() && !self.games.is_empty() {
+            return Task::none();
         }
         window::latest().and_then(|id| window::minimize(id, false))
     }
@@ -594,7 +701,11 @@ impl Launcher {
             Named::Tab if modifiers.shift() => return operation::focus_previous(),
             Named::Tab => return operation::focus_next(),
             Named::Escape => self.settings_open = false,
-            Named::Enter if !self.settings_open && !matches!(self.files, Files::Fetching) => {
+            Named::Enter
+                if !self.settings_open
+                    && !self.mods_open
+                    && !matches!(self.files, Files::Fetching) =>
+            {
                 return self.main();
             }
             _ => {}
@@ -611,7 +722,7 @@ impl Drop for Launcher {
 }
 
 /// Runs `job` on a thread of its own and brings its message back.
-fn work(job: impl FnOnce() -> Message + Send + 'static) -> Task<Message> {
+pub fn work(job: impl FnOnce() -> Message + Send + 'static) -> Task<Message> {
     let (say, told) = oneshot::channel();
     std::thread::spawn(move || {
         let _ = say.send(job());
@@ -635,5 +746,97 @@ fn ticks(every: u64) -> impl iced::futures::Stream<Item = ()> {
 fn open(url: &str) {
     if server::secure(url).is_ok() {
         let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use iced_test::Simulator;
+
+    use super::*;
+
+    /// A launcher that knows its server and has the game in `own`.
+    pub fn ready(own: &std::path::Path) -> Launcher {
+        std::fs::create_dir_all(own.join("Game")).unwrap();
+        std::fs::write(own.join("Game").join(play::EXE), "").unwrap();
+        let info = r#"{"name": "Example", "login": "https://example.org",
+            "game": "example.org:1", "build": "X", "sign_up": "https://example.org/join"}"#;
+        let mut launcher = Launcher::new(own.to_owned());
+        launcher.server = Some(format!("https://test-app-{}.invalid", std::process::id()));
+        launcher.info = Some(serde_json::from_str(info).unwrap());
+        launcher.files = Files::Ready;
+        launcher
+    }
+
+    /// Presses what shows `words`, and with the folder in `TRV_PICTURES` draws the window there
+    /// as `picture` first.
+    pub fn press(launcher: &mut Launcher, words: &str, picture: &str) -> usize {
+        let window: Simulator<Message> = Simulator::with_size(
+            iced::Settings { default_font: look::FONT, ..iced::Settings::default() },
+            Size::new(1000.0, 640.0),
+            view::view(launcher),
+        );
+        let mut window = window;
+        if let Some(folder) = std::env::var_os("TRV_PICTURES") {
+            let drawn = window.snapshot(&look::theme()).unwrap();
+            assert!(drawn.matches_image(PathBuf::from(folder).join(picture)).unwrap());
+        }
+        if words.is_empty() {
+            return 0;
+        }
+        window.click(words).unwrap_or_else(|error| panic!("{words}: {error:?}"));
+        let messages: Vec<Message> = window.into_messages().collect();
+        let count = messages.len();
+        for message in messages {
+            let _ = launcher.update(message);
+        }
+        count
+    }
+
+    fn signed_in(launcher: &mut Launcher, name: &str) {
+        launcher.signing_in = true;
+        let _ = launcher.update(Message::SignedIn(Ok(Box::new(play::signed(name)))));
+    }
+
+    #[test]
+    fn each_account_has_its_own_play() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        assert!(launcher.asks_name());
+        press(&mut launcher, "", "form");
+        signed_in(&mut launcher, "anna");
+        assert_eq!((launcher.accounts(), launcher.chosen()), (vec!["anna"], Some("anna")));
+        press(&mut launcher, "Add an account", "one");
+        assert!(launcher.asks_name());
+        press(&mut launcher, "Back", "adding");
+        assert!(!launcher.asks_name());
+        press(&mut launcher, "Add an account", "one");
+        signed_in(&mut launcher, "bert");
+        assert_eq!((launcher.accounts(), launcher.chosen()), (vec!["anna", "bert"], Some("bert")));
+
+        launcher.games.push(Game::running("bert"));
+        assert_eq!(press(&mut launcher, "Playing", "playing"), 0);
+        press(&mut launcher, "Play", "playing");
+        let _ = launcher.update(Message::Play("bert".into()));
+        assert!(launcher.trouble.is_none());
+        let _ = launcher.update(Message::Play("anna".into()));
+        assert!(launcher.trouble.is_some(), "an empty file is no game, and it was tried");
+
+        launcher.games.clear();
+        press(&mut launcher, "Sign out", "after");
+        assert_eq!(launcher.accounts(), ["bert"]);
+    }
+
+    #[test]
+    fn a_refused_password_forgets_no_account() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        signed_in(&mut launcher, "anna");
+        let _ = launcher.update(Message::AddAccount);
+        let refused = Refused::Told("Wrong name or password.".into());
+        let _ = launcher.update(Message::SignedIn(Err(refused)));
+        assert!(launcher.asks_name());
+        press(&mut launcher, "Back", "refused");
+        assert_eq!(launcher.accounts(), ["anna"]);
     }
 }

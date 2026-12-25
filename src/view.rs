@@ -4,20 +4,25 @@ use std::sync::atomic::Ordering;
 
 use iced::widget::{
     Column, button, center, checkbox, column, container, image, mouse_area, opaque, progress_bar,
-    row, space, stack, text_input,
+    row, scrollable, space, stack, text_input,
 };
 use iced::{Alignment, Color, ContentFit, Element, Length, mouse};
 
 use crate::VERSION;
 use crate::app::{Files, Launcher, Message, Place};
 use crate::look::{self, strong, words};
+use crate::mods_view::{self, TABS};
 
-type Part<'a> = Element<'a, Message>;
+pub type Part<'a> = Element<'a, Message>;
 
 /// The height of the part under the banner.
 const BELOW: f32 = 276.0;
 
 pub fn view(app: &Launcher) -> Part<'_> {
+    if app.mods_open {
+        let mods = container(mods_view::view(app)).height(Length::Fill).width(Length::Fill);
+        return column![mods_view::tabs(app), mods].into();
+    }
     let below = if app.server.is_none() {
         address(app)
     } else {
@@ -36,8 +41,9 @@ pub fn view(app: &Launcher) -> Part<'_> {
     let below = container(below).padding([22, 28]).width(Length::Fill).height(BELOW);
     let below = below.style(look::filled(look::GROUND));
     // The software renderer draws a covering picture past its place, so the rest lies over it.
-    let under = column![banner(app)].push(strip()).push(space().height(BELOW));
-    let over = column![space::vertical()].push(strip()).push(below);
+    let under =
+        column![space().height(TABS), banner(app)].push(strip()).push(space().height(BELOW));
+    let over = column![mods_view::tabs(app), space::vertical()].push(strip()).push(below);
     let page = stack![under, over];
     if app.settings_open { stack![page, settings(app)].into() } else { page.into() }
 }
@@ -70,7 +76,7 @@ fn trouble(app: &Launcher, place: Place) -> Option<Part<'_>> {
     (*at == place).then(|| words(why.as_str(), 14.0, look::BAD).into())
 }
 
-fn plain(label: &str, press: Option<Message>) -> Part<'_> {
+pub fn plain(label: &str, press: Option<Message>) -> Part<'_> {
     button(iced::widget::text(label).size(15))
         .padding([8, 16])
         .style(look::plain_button)
@@ -78,7 +84,15 @@ fn plain(label: &str, press: Option<Message>) -> Part<'_> {
         .into()
 }
 
-fn link(label: &str, press: Message) -> Part<'_> {
+pub fn tab(label: &str, shown: bool, press: Message) -> Part<'_> {
+    button(iced::widget::text(label).size(15))
+        .padding([7, 16])
+        .style(look::tab(shown))
+        .on_press(press)
+        .into()
+}
+
+pub fn link(label: &str, press: Message) -> Part<'_> {
     button(iced::widget::text(label).size(15))
         .padding([8, 0])
         .style(look::link)
@@ -105,19 +119,39 @@ fn address(app: &Launcher) -> Part<'_> {
     .into()
 }
 
-fn sign_in(app: &Launcher) -> Part<'_> {
-    if app.signed_in() {
-        return column![
-            words("Signed in as", 13.0, look::INK_2),
-            strong(app.player(), 24.0),
-            link("Sign out", Message::SignOut),
-        ]
+/// The accounts, each with its own Play.
+fn accounts(app: &Launcher) -> Part<'_> {
+    let ready = matches!(app.files, Files::Ready) && app.info.is_some() && !app.signing_in;
+    let rows = app.accounts().into_iter().map(|name| {
+        let plays = app.plays(name);
+        let label = match () {
+            () if plays => "Playing",
+            () if app.resuming.as_deref() == Some(name) => "Signing in",
+            () => "Play",
+        };
+        let play = (ready && !plays).then(|| Message::Play(name.to_owned()));
+        let whole = row![
+            strong(name, 16.0).width(Length::Fill),
+            link("Sign out", Message::SignOut(name.to_owned())),
+            container(plain(label, play)).align_right(Length::Fixed(104.0)),
+        ];
+        container(whole.spacing(12).align_y(Alignment::Center))
+            .padding([4, 14])
+            .style(look::card)
+            .into()
+    });
+    let rows = Column::with_children(rows).spacing(6).padding(iced::Padding::ZERO.right(14));
+    let list = scrollable(rows).style(look::scroll).height(Length::Fill);
+    column![list]
         .push(trouble(app, Place::SignIn))
-        .spacing(4)
-        .into();
-    }
-    if app.signing_in && app.password.is_empty() {
-        return words(format!("Signing in as {}.", app.player()), 15.0, look::INK_2).into();
+        .push(link("Add an account", Message::AddAccount))
+        .spacing(6)
+        .into()
+}
+
+fn sign_in(app: &Launcher) -> Part<'_> {
+    if !app.asks_name() {
+        return accounts(app);
     }
     let ready = app.info.is_some() && !app.signing_in;
     let field = |id: &'static str, value: &str, typed: fn(String) -> Message| {
@@ -140,6 +174,9 @@ fn sign_in(app: &Launcher) -> Part<'_> {
         .text_size(14)
         .style(look::check);
     let mut buttons = row![plain(label, press)].spacing(18).align_y(Alignment::Center);
+    if !app.accounts().is_empty() {
+        buttons = buttons.push(link("Back", Message::ShowAccounts));
+    }
     if let Some(page) = app.info.as_ref().and_then(|info| info.sign_up.clone()) {
         buttons = buttons.push(link("Create an account", Message::Open(page)));
     }
@@ -168,9 +205,6 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
     if app.info.is_none() {
         return ("Try again", true, String::new());
     }
-    if app.game.is_some() {
-        return ("Playing", false, "The game is running.".into());
-    }
     match &app.files {
         Files::Unknown => ("Check again", true, String::new()),
         Files::Checking => ("Play", false, "Checking the game's files.".into()),
@@ -188,8 +222,12 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
             ("Stop", true, format!("Downloading, {done} of {total}."))
         }
         Files::Ready if app.signing_in => ("Play", false, "Signing in.".into()),
-        Files::Ready if app.signed_in() => ("Play", true, "Ready.".into()),
-        Files::Ready => ("Play", app.typed_both(), "Sign in to play.".into()),
+        Files::Ready if app.asks_name() => ("Play", app.typed_both(), "Sign in to play.".into()),
+        Files::Ready => match app.chosen() {
+            Some(name) if app.plays(name) => ("Playing", false, format!("{name} is in the game.")),
+            Some(name) => ("Play", true, format!("Ready, as {name}.")),
+            None => ("Play", false, String::new()),
+        },
     }
 }
 
@@ -219,7 +257,7 @@ fn game(app: &Launcher) -> Part<'_> {
 }
 
 fn settings(app: &Launcher) -> Part<'_> {
-    let free = !app.busy() && app.game.is_none();
+    let free = !app.busy() && app.games.is_empty();
     let choose = plain("Choose another folder", free.then_some(Message::ChooseFolder));
     let check = free && app.info.is_some();
     let check = plain("Check every file", check.then_some(Message::CheckAll));

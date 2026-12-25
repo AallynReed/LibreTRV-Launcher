@@ -12,7 +12,10 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - Each file is checked against the server's list before it is used. "Check every file" in Settings repairs a damaged install.
 - The first start puts the launcher in `%LOCALAPPDATA%\LibreTRV`, with shortcuts on the desktop and in the Start menu. It needs no admin rights. To remove it, delete that folder and the shortcuts.
 - It keeps itself up to date from the server that it opens, at each start.
-- Your password is never saved. "Keep me signed in" keeps a token from the server in Windows' Credential Manager, and "Sign out" removes it.
+- The Mods tab lists the mods in the game folder, turns them on and off, updates and removes them, and installs more, modpacks included, from the Mods hub and Trovesaurus. It uses the library of [Better Trove Tools](https://github.com/AallynReed/BetterTroveTools).
+- It keeps several accounts, each with its own Play button, and several can be in the game at once.
+- Only one launcher runs at a time: starting it again shows the one that is open.
+- Your password is never saved. "Keep me signed in" keeps a token per account from the server in Windows' Credential Manager, and "Sign out" removes it.
 
 ## Which server it opens
 

@@ -2,7 +2,7 @@
 
 use iced::border::Radius;
 use iced::font::Weight;
-use iced::widget::{button, checkbox, container, progress_bar, text, text_input};
+use iced::widget::{button, checkbox, container, progress_bar, scrollable, text, text_input};
 use iced::{Background, Border, Color, Font, Shadow, Theme, theme::Palette};
 
 const fn hex(rgb: u32) -> Color {
@@ -93,6 +93,37 @@ pub fn link(_: &Theme, status: button::Status) -> button::Style {
     pressed(Color::TRANSPARENT, ink, Border::default())
 }
 
+/// A tab, lit when it is the one shown.
+pub fn tab(shown: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| match status {
+        _ if shown => pressed(BOARD, INK, edge(LINE, 1.0)),
+        button::Status::Hovered | button::Status::Pressed => {
+            pressed(Color::TRANSPARENT, INK, edge(LINE, 1.0))
+        }
+        _ => pressed(Color::TRANSPARENT, INK_2, edge(Color::TRANSPARENT, 1.0)),
+    }
+}
+
+pub fn card(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(PANEL)),
+        border: edge(LINE, 1.0),
+        ..container::Style::default()
+    }
+}
+
+pub fn scroll(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let mut style = scrollable::default(theme, status);
+    let hot = matches!(
+        status,
+        scrollable::Status::Hovered { is_vertical_scrollbar_hovered: true, .. }
+            | scrollable::Status::Dragged { is_vertical_scrollbar_dragged: true, .. }
+    );
+    style.vertical_rail.background = Some(Background::Color(FIELD));
+    style.vertical_rail.scroller.background = Background::Color(if hot { INK_2 } else { EDGE });
+    style
+}
+
 pub fn field(_: &Theme, status: text_input::Status) -> text_input::Style {
     let border = match status {
         text_input::Status::Focused { .. } => edge(LAMP, 2.0),
@@ -150,6 +181,27 @@ pub fn dialog(_: &Theme) -> container::Style {
 
 /// A picture as the window draws it, none when `bytes` are not one.
 pub fn picture(bytes: &[u8]) -> Option<iced::widget::image::Handle> {
+    shrunk(bytes, 1920, 1080)
+}
+
+/// A picture for a list.
+pub fn small_picture(bytes: &[u8]) -> Option<iced::widget::image::Handle> {
+    shrunk(bytes, 192, 108)
+}
+
+/// `words` cut to `most` characters at a space.
+pub fn short(words: &str, most: usize) -> String {
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    match words.char_indices().nth(most) {
+        None => words,
+        Some((end, _)) => {
+            let cut = words[..end].rsplit_once(' ').map_or(&words[..end], |(cut, _)| cut);
+            format!("{}...", cut.trim_end_matches(['.', ',', ';', ':']))
+        }
+    }
+}
+
+fn shrunk(bytes: &[u8], wide: u32, high: u32) -> Option<iced::widget::image::Handle> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
@@ -157,8 +209,8 @@ pub fn picture(bytes: &[u8]) -> Option<iced::widget::image::Handle> {
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
     let picture = reader.with_guessed_format().ok()?.decode().ok()?;
-    let large = picture.width() > 1920 || picture.height() > 1080;
-    let picture = if large { picture.thumbnail(1920, 1080) } else { picture };
+    let large = picture.width() > wide || picture.height() > high;
+    let picture = if large { picture.thumbnail(wide, high) } else { picture };
     let pixels = picture.to_rgba8();
     let (width, height) = pixels.dimensions();
     Some(iced::widget::image::Handle::from_rgba(width, height, pixels.into_raw()))
@@ -204,6 +256,12 @@ mod tests {
         assert_eq!(size(1_648_896_278), "1.5 GB");
         assert_eq!(size(25 * 1024 * 1024), "25 MB");
         assert_eq!(size(300 * 1024), "0.3 MB");
+    }
+
+    #[test]
+    fn long_words_are_cut_at_a_space() {
+        assert_eq!(short("A hat.", 10), "A hat.");
+        assert_eq!(short("A hat, and\n more", 9), "A hat...");
     }
 
     #[test]

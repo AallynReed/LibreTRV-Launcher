@@ -13,7 +13,7 @@ const UPDATED: &str = "--updated";
 
 /// Puts a newer launcher in the place of this one, when `base` has one, and gives its path.
 pub fn run(agent: &Agent, base: &str) -> Result<Option<PathBuf>, String> {
-    if cfg!(debug_assertions) || std::env::args().any(|arg| arg == UPDATED) {
+    if cfg!(debug_assertions) || just_updated() {
         return Ok(None);
     }
     let Some((version, file)) = files::launcher(agent, base) else {
@@ -32,6 +32,10 @@ pub fn run(agent: &Agent, base: &str) -> Result<Option<PathBuf>, String> {
         let _ = fs::remove_file(&new);
     }
     done.map(|()| Some(exe)).map_err(failed)
+}
+
+pub fn just_updated() -> bool {
+    std::env::args().any(|arg| arg == UPDATED)
 }
 
 pub fn start(exe: &Path) -> std::io::Result<()> {
