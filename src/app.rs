@@ -283,6 +283,8 @@ pub struct Launcher {
     pub shots: Shots,
     /// The accounts that still have to start, one after the other.
     queue: VecDeque<String>,
+    /// Whether the windows are arranged once the last of them has started.
+    then_arrange: bool,
     pub mods: Mods,
     /// The account whose mods the Mods tab shows; none for the shared ones.
     pub mods_of: Option<String>,
@@ -365,6 +367,7 @@ impl Launcher {
             mods_open: false,
             shots: Shots::default(),
             queue: VecDeque::new(),
+            then_arrange: false,
             mods: Mods::new(),
             mods_of: None,
             assign: None,
@@ -963,12 +966,15 @@ impl Launcher {
         while !self.signing_in {
             if self.trouble.is_some() || self.asks_code.is_some() {
                 self.queue.clear();
+                self.then_arrange = false;
             }
-            let Some(name) = self.queue.pop_front() else { break };
+            let Some(name) = self.queue.pop_front() else {
+                if std::mem::take(&mut self.then_arrange) {
+                    tasks.push(self.arrange());
+                }
+                break;
+            };
             tasks.push(self.play(name));
-            if self.queue.is_empty() && !self.signing_in {
-                tasks.push(self.arrange());
-            }
         }
         Task::batch(tasks)
     }
@@ -1166,6 +1172,7 @@ impl Launcher {
             Message::PlayTogether => {
                 self.trouble = None;
                 self.queue = self.together().into_iter().map(str::to_owned).collect();
+                self.then_arrange = true;
             }
             Message::Arrange => return self.arrange(),
             Message::Arranged(done) => {
@@ -2009,6 +2016,19 @@ pub mod tests {
         let names: Vec<&str> = launcher.games.iter().map(|game| game.name.as_str()).collect();
         assert_eq!(names, ["anna", "bert"]);
         assert!(launcher.queue.is_empty() && launcher.together().is_empty());
+        assert!(!launcher.then_arrange, "the windows are arranged");
+
+        // A kept sign-in is answered later: the windows wait for the last one.
+        launcher.games.truncate(1);
+        launcher.then_arrange = true;
+        launcher.then_play = true;
+        launcher.signing_in = true;
+        let _ = launcher.update(Message::Tick);
+        assert!(launcher.then_arrange);
+        launcher.games = vec![play::Game::running("anna")];
+        let _ = launcher.update(Message::SignedIn(Ok(Box::new(play::signed("bert")))));
+        assert_eq!(launcher.games.len(), 2);
+        assert!(!launcher.then_arrange, "the windows are arranged");
 
         // The first has to type its password: the second waits for another try.
         launcher.games.clear();
@@ -2025,10 +2045,11 @@ pub mod tests {
         let mut launcher = ready(own.path());
         launcher.signing_in = true;
         launcher.queue = ["anna".to_owned(), "bert".to_owned()].into();
+        launcher.then_arrange = true;
         let _ = launcher.update(Message::Tick);
         assert_eq!(launcher.queue.len(), 2);
         let _ = launcher.update(Message::SignedIn(Err(Refused::Failed("No.".into()))));
-        assert!(launcher.queue.is_empty(), "one that cannot start stops the rest");
+        assert!(launcher.queue.is_empty() && !launcher.then_arrange, "it stops the rest");
     }
 
     #[test]
