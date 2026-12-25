@@ -2027,6 +2027,7 @@ dependencies = [
  "chrono",
  "dirs",
  "ed25519-dalek",
+ "flate2",
  "iced",
  "iced_test",
  "image",
@@ -2043,6 +2044,7 @@ dependencies = [
  "winreg",
  "winresource",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

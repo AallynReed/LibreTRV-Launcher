@@ -194,6 +194,7 @@ fn accounts(app: &Launcher) -> Part<'_> {
         let plays = app.plays(name);
         let label = match () {
             () if plays => "Playing",
+            () if app.resuming.as_deref() == Some(name) && app.checking_mods => "Checking",
             () if app.resuming.as_deref() == Some(name) => "Signing in",
             () => "Play",
         };
@@ -342,6 +343,7 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
             });
             ("Stop", true, format!("{done} of {total}.{rest}"))
         }
+        Files::Ready if app.checking_mods => ("Play", false, "Checking your mods.".into()),
         Files::Ready if app.signing_in => ("Play", false, "Signing in.".into()),
         Files::Ready if app.asks_name() => ("Play", app.typed_both(), "Sign in to play.".into()),
         Files::Ready => match app.chosen() {

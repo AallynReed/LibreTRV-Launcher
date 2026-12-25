@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, mpsc};
 use std::time::{Duration, SystemTime};
 
 use btt_core::ctx::{Dialog, Host};
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::app::{self, work};
 use crate::profiles::{self, Profile};
+use crate::rules::{self, Broken, Rule};
 use crate::share::{self, Share};
 use crate::{assign, files, look};
 
@@ -163,6 +164,7 @@ pub enum Message {
 
     Mine(Result<Vec<Mine>, String>),
     Profiles(Result<Vec<Profile>, String>),
+    Broken(Vec<Broken>, Option<String>),
     Newer(HashMap<String, Newer>),
     Found(u64, Result<Listing, String>),
     Pictures(u64, Vec<(String, Handle)>),
@@ -179,6 +181,10 @@ pub struct Mods {
     pub profiles: Vec<Profile>,
     pub naming: String,
     pub share: Option<Share>,
+    /// What the server does not allow.
+    pub rules: Arc<Vec<Rule>>,
+    /// Why a mod is not allowed, by its path.
+    pub broken: HashMap<String, String>,
     pub sort: Sort,
     /// The category that is shown of the page, all without one.
     pub category: Option<String>,
@@ -211,6 +217,8 @@ impl Mods {
             profiles: Vec::new(),
             naming: String::new(),
             share: None,
+            rules: Arc::default(),
+            broken: HashMap::new(),
             sort: Sort::Name,
             category: None,
             site_sort: "",
@@ -233,7 +241,8 @@ impl Mods {
         if self.folder != folder {
             let (page, sort, site_sort) = (self.page, self.sort, self.site_sort);
             let search = self.search + 1;
-            *self = Self { page, sort, site_sort, search, folder, ..Self::new() };
+            let rules = Arc::clone(&self.rules);
+            *self = Self { page, sort, site_sort, search, folder, rules, ..Self::new() };
         }
         self.trouble = None;
         let found = if self.page != Page::Mine && self.listing.is_none() {
@@ -296,7 +305,10 @@ impl Mods {
 
     /// The paths of the mods to turn on, and of those to turn off, for `profile`.
     fn to_switch(&self, profile: &Profile) -> (Vec<String>, Vec<String>) {
-        let wanted = |entry: &&Mine| profile.mods.contains(&profiles::key(Path::new(&entry.path)));
+        let wanted = |entry: &&Mine| {
+            profile.mods.contains(&profiles::key(Path::new(&entry.path)))
+                && !self.broken.contains_key(&entry.path)
+        };
         let (on, off): (Vec<&Mine>, Vec<&Mine>) = self.mine.iter().flatten().partition(wanted);
         let paths = |some: Vec<&Mine>, on: bool| -> Vec<String> {
             let other = some.into_iter().filter(|entry| entry.on != on);
@@ -358,6 +370,7 @@ impl Mods {
     /// The mods that are shown and that turning all of them on or off would change.
     pub fn to_turn(&self, on: bool) -> Vec<String> {
         let other = self.shown().into_iter().filter(|entry| entry.on != on);
+        let other = other.filter(|entry| !on || !self.broken.contains_key(&entry.path));
         other.map(|entry| entry.path.clone()).collect()
     }
 
@@ -442,6 +455,10 @@ impl Mods {
             }
             Message::Turn(page) => return self.find(page),
             Message::Toggle(path) => {
+                let on = self.mine.iter().flatten().any(|entry| entry.path == path && entry.on);
+                if !on && self.broken.contains_key(&path) {
+                    return Task::none();
+                }
                 return self.change(path.clone(), move |folder| {
                     quiet(&call("toggle_mod", vec![json!(folder), json!(path)]))
                 });
@@ -572,11 +589,35 @@ impl Mods {
                     self.category = None;
                 }
                 let (folder, locked) = (self.folder.clone(), self.locked());
-                return work(move || app::Message::Mods(Message::Newer(newer(&folder, &locked))));
+                let newer =
+                    work(move || app::Message::Mods(Message::Newer(newer(&folder, &locked))));
+                self.broken.clear();
+                if self.rules.is_empty() {
+                    return newer;
+                }
+                let rules = Arc::clone(&self.rules);
+                let files = self.mine.iter().flatten().map(|entry| PathBuf::from(&entry.path));
+                let files: Vec<PathBuf> = files.collect();
+                let broken = work(move || {
+                    let (broken, trouble) = rules::broken(&rules, &files);
+                    app::Message::Mods(Message::Broken(broken, trouble))
+                });
+                return Task::batch([newer, broken]);
             }
             Message::Mine(Err(why)) => {
                 self.mine.get_or_insert_default();
                 self.trouble = Some(why);
+            }
+            Message::Broken(broken, trouble) => {
+                let broken = broken.into_iter().map(|one| {
+                    let why =
+                        if one.why.is_empty() { String::new() } else { format!(" {}", one.why) };
+                    (one.file.display().to_string(), format!("Not allowed on this server.{why}"))
+                });
+                self.broken = broken.collect();
+                if let Some(why) = trouble {
+                    self.trouble = Some(format!("Not every rule of the server was checked. {why}"));
+                }
             }
             Message::Profiles(Ok(profiles)) => self.profiles = profiles,
             Message::Profiles(Err(why)) => self.trouble = Some(why),
@@ -646,6 +687,9 @@ pub fn remove(folder: &Path, file: &Path) -> Result<(), String> {
 }
 
 pub fn mine(folder: &Path) -> Result<Vec<Mine>, String> {
+    // The library writes every folder's list to the same file.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = files::lock(&ONE);
     let answer = call("get_installed_mods", vec![json!(folder), json!(false), json!(false)]);
     told(&answer)?;
     let list = btt_core::paths::get_cache_root().join("installed_mods.json");

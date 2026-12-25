@@ -18,6 +18,7 @@ mod one;
 mod pc;
 mod play;
 mod profiles;
+mod rules;
 mod scene;
 mod seasons;
 mod server;

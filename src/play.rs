@@ -364,6 +364,7 @@ mod tests {
             sign_up: None,
             account: false,
             theme: None,
+            banned_mods: crate::rules::Rules::default(),
         }
     }
 

@@ -14,7 +14,7 @@ use crate::look::{self, strong, words};
 use crate::view::{Part, link, plain};
 use crate::{apart, mods};
 
-const OFF: &str = ".disabled";
+pub const OFF: &str = ".disabled";
 
 /// A mods folder: an account's, or the shared one.
 pub type Whose = Option<String>;

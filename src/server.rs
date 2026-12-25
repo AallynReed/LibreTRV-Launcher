@@ -5,7 +5,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use ureq::Agent;
 
-const INFO_MAX: u64 = 64 * 1024;
+use crate::rules::Rules;
+
+const INFO_MAX: u64 = 1024 * 1024;
 const PICTURE_MAX: u64 = 8 * 1024 * 1024;
 const PICTURES_MAX: usize = 10;
 
@@ -44,6 +46,9 @@ pub struct ServerInfo {
     /// it the calendar says.
     #[serde(default)]
     pub theme: Option<String>,
+    /// The mods that nobody may play with here.
+    #[serde(default, skip_serializing)]
+    pub banned_mods: Rules,
 }
 
 impl ServerInfo {
@@ -167,6 +172,7 @@ mod tests {
             sign_up: None,
             account: false,
             theme: None,
+            banned_mods: Rules::default(),
         }
     }
 
@@ -196,6 +202,20 @@ mod tests {
         assert_eq!(address("https://example.org").unwrap(), "https://example.org");
         assert!(address("http://example.org").is_err());
         assert!(address("").is_err());
+    }
+
+    #[test]
+    fn a_wrong_rule_leaves_the_server_usable() {
+        let text = |rules: &str| {
+            format!(
+                r#"{{"name":"a","login":"https://example.org","game":"a:1","build":"X"{rules}}}"#
+            )
+        };
+        let read = |rules: &str| serde_json::from_str::<ServerInfo>(&text(rules)).unwrap();
+        assert_eq!(read("").banned_mods, Rules::default());
+        let some = read(r#","banned_mods":[7,{"name":"Hat","path":"ui/a"}]"#).banned_mods;
+        assert_eq!((some.all.len(), some.ignored), (1, 1));
+        assert_eq!(read(r#","banned_mods":"none""#).banned_mods.ignored, 1);
     }
 
     #[test]

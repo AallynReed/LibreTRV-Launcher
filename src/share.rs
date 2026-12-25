@@ -1,10 +1,11 @@
 //! Share codes: the mods that are on, named by their id and version on the Mods hub. Whoever reads
 //! one sees the list, and gets those mods from the hub once they say so.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use btt_core::modfile::TroveMod;
@@ -18,6 +19,7 @@ use crate::app::{self, work};
 use crate::keys::reach;
 use crate::look::{self, strong, words};
 use crate::mods::{self, Mine, Mods};
+use crate::rules::{self, Rule};
 use crate::view::{Part, link, plain, steady};
 use crate::{assign, files, server};
 
@@ -81,7 +83,7 @@ fn decode(code: &str) -> Result<Vec<Named>, String> {
     Ok(mods)
 }
 
-fn is_id(id: &str) -> bool {
+pub fn is_id(id: &str) -> bool {
     let part =
         |part: &str| !part.is_empty() && part != "." && part != ".." && !part.contains(['/', '\\']);
     id.len() <= 255
@@ -110,6 +112,21 @@ fn read(answer: Result<http::Response, impl std::fmt::Display>) -> Result<Option
         404 | 410 => Ok(None),
         status => Err(format!("The Mods hub answered with an error: {status}.")),
     }
+}
+
+/// The SHA-256 of every version that the hub has of the mod `id`.
+pub fn releases(hub: &str, id: &str) -> Result<HashSet<String>, String> {
+    let about = about(hub, id)?;
+    let all = about["releases"].as_array().into_iter().flatten();
+    Ok(all.map(|release| text(&release["sha256"]).to_lowercase()).collect())
+}
+
+/// What the hub tells about the mod `id`, nothing when it does not have it.
+fn about(hub: &str, id: &str) -> Result<Value, String> {
+    let (owner, name) = id.split_once('/').unwrap_or_default();
+    let url = format!("{hub}/mods/{}/{}", http::quote(owner), http::quote(name));
+    let answer = http::send(http::get(&url).timeout(Duration::from_secs(30)));
+    Ok(read(answer)?.unwrap_or_default())
 }
 
 /// The id and the hub's own SHA-256 of each file in `hashes` that the hub has.
@@ -223,10 +240,7 @@ fn plan(
 ) -> Result<Plan, String> {
     let mut wants = Vec::new();
     for one in named {
-        let (owner, name) = one.id.split_once('/').unwrap_or_default();
-        let url = format!("{hub}/mods/{}/{}", http::quote(owner), http::quote(name));
-        let about = read(http::send(http::get(&url).timeout(Duration::from_secs(30))))?;
-        let mut want = found(&one, &about.unwrap_or_default());
+        let mut want = found(&one, &about(hub, &one.id)?);
         let ours = mine.iter().filter_map(|(entry, hash)| {
             known.get(hash).filter(|(id, _)| *id == one.id).map(|(_, sha256)| (entry, sha256))
         });
@@ -337,7 +351,7 @@ fn file_name(want: &Want, bytes: &[u8]) -> Result<String, String> {
 
 /// Gets what the player does not have, turns on the mods of the code and, with `others`, turns off
 /// every other.
-fn get(folder: &Path, plan: &Plan, others: bool) -> Result<Option<String>, String> {
+fn get(folder: &Path, plan: &Plan, others: bool, rules: &[Rule]) -> Result<Option<String>, String> {
     let (mut names, mut failed) = (Vec::new(), Vec::new());
     for want in &plan.wants {
         match (want.state, &want.old) {
@@ -363,7 +377,15 @@ fn get(folder: &Path, plan: &Plan, others: bool) -> Result<Option<String>, Strin
     if others {
         mods::turn(folder, &paths(off, false), false)?;
     }
-    mods::turn(folder, &paths(on, true), true)?;
+    let on: Vec<Mine> = on.into_iter().filter(|one| !one.on || !rules.is_empty()).collect();
+    let files: Vec<PathBuf> = on.iter().map(|one| PathBuf::from(&one.path)).collect();
+    let (broken, _) = rules::broken(rules, &files);
+    let (bad, good) = on
+        .into_iter()
+        .partition(|one| broken.iter().any(|broken| broken.file == Path::new(&one.path)));
+    mods::turn(folder, &paths(bad, false), false)?;
+    mods::turn(folder, &paths(good, true), true)?;
+    failed.extend(broken.iter().map(|one| format!("{} is not allowed on this server.", one.name)));
     if !failed.is_empty() {
         return Err(failed.join(" "));
     }
@@ -486,11 +508,11 @@ pub fn update(mods: &mut Mods, message: Message) -> Task<app::Message> {
             if !mods.doing.is_empty() {
                 return Task::none();
             }
-            let others = share.others;
+            let (others, rules) = (share.others, Arc::clone(&mods.rules));
             let Some(plan) = share.plan.take() else { return Task::none() };
             mods.share = None;
             mods.listing = None;
-            let done = mods.change_all(move |_| get(&folder, &plan, others));
+            let done = mods.change_all(move |_| get(&folder, &plan, others, &rules));
             mods.said = Some("Getting the mods of the code.".into());
             return done;
         }
@@ -845,7 +867,7 @@ mod tests {
         let code = encode(&named.collect::<Vec<_>>());
         let plan = look(hub, &code, mods::mine(dir.path()).unwrap()).unwrap();
         assert_eq!(plan.to_get().count(), 2);
-        println!("{:?}", get(dir.path(), &plan, true).unwrap());
+        println!("{:?}", get(dir.path(), &plan, true, &[]).unwrap());
         let now = mods::mine(dir.path()).unwrap();
         assert_eq!(now.iter().filter(|one| one.on).count(), 2, "Mine is off");
         let made = make(hub, now).unwrap();

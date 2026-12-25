@@ -229,7 +229,11 @@ fn mine(mods: &Mods, accounts: bool) -> Part<'_> {
 fn my_row<'a>(mods: &'a Mods, entry: &'a Mine, accounts: bool) -> Part<'a> {
     let busy = mods.is_busy(&entry.path);
     let act = |what: Do| (!busy).then_some(Message::Mods(what));
+    let broken = mods.broken.get(&entry.path);
     let under = match entry.clashes.as_slice() {
+        _ if broken.is_some() => {
+            words(broken.map(String::as_str).unwrap_or_default(), 13.0, look::BAD)
+        }
         clashes if entry.on && !clashes.is_empty() => {
             words(format!("Changes the same files as {}.", clashes.join(", ")), 13.0, look::BAD)
         }
@@ -242,7 +246,9 @@ fn my_row<'a>(mods: &'a Mods, entry: &'a Mine, accounts: bool) -> Part<'a> {
     let accounts = (accounts && !entry.workshop)
         .then(|| link("Accounts", Message::AssignMod(entry.path.clone())));
     let label = if entry.on { "Turn off" } else { "Turn on" };
-    let toggle = steady(label, act(Do::Toggle(entry.path.clone())));
+    let allowed = entry.on || broken.is_none();
+    let toggle = act(Do::Toggle(entry.path.clone())).filter(|_| allowed);
+    let toggle = steady(label, toggle);
     let mut buttons = row![].push(update).push(accounts);
     if entry.workshop {
         buttons = buttons.push(toggle).push(words("From Steam", 13.0, look::INK_2));
@@ -458,6 +464,26 @@ pub mod tests {
         let all = Window::new(window::view(&launcher), size).stops(false);
         // Lock, turn and remove of two more.
         assert_eq!(all - stops, 6);
+    }
+
+    #[test]
+    fn a_mod_that_is_not_allowed_stays_off() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = with_mods(own.path());
+        launcher.mods.page = Page::Mine;
+        let broken = |name: &str| crate::rules::Broken {
+            file: format!("{name}.tmod").into(),
+            name: "x".into(),
+            why: "It hides players behind the wings.".into(),
+        };
+        let all = vec![broken("Crystal Wings of the Quiet Sky"), broken("Dragon")];
+        let _ = launcher.update(Message::Mods(Do::Broken(all, None)));
+        draw(&mut launcher, "broken");
+        assert!(launcher.mods.to_turn(true).is_empty(), "the wings stay off");
+        assert_eq!(launcher.mods.to_turn(false).len(), 2);
+        let wings = "Crystal Wings of the Quiet Sky.tmod".to_owned();
+        let _ = launcher.update(Message::Mods(Do::Toggle(wings)));
+        assert!(launcher.mods.doing.is_empty());
     }
 
     #[test]

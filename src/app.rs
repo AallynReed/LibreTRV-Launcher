@@ -2,6 +2,7 @@
 //! as a message; `view` draws the state.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -20,6 +21,7 @@ use crate::files::{self, FileList, Progress};
 use crate::log::{self, Log};
 use crate::mods::{self, Mods};
 use crate::play::{self, Game, Refused, SignedIn};
+use crate::rules::{self, Broken};
 use crate::seasons::{self, Pick, Season};
 use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings, Shade, TextSize};
@@ -169,6 +171,8 @@ pub enum Message {
     Checked(Result<(Arc<FileList>, Lacks), String>),
     Fetched(Result<(), String>),
     SignedIn(Result<Box<SignedIn>, Refused>),
+    /// What of the mods in the folder broke a rule of the server, before the account's game starts.
+    ModsChecked(Box<SignedIn>, PathBuf, Result<(Vec<Broken>, Option<String>), String>),
     Folder(Option<PathBuf>),
     /// Moves the game to the folder asked about, or uses that folder without the game.
     MoveTo(bool),
@@ -261,6 +265,8 @@ pub struct Launcher {
     /// What the server said when it asked.
     pub code_ask: String,
     pub signing_in: bool,
+    /// The mods are being checked against the server's rules, before a game starts.
+    pub checking_mods: bool,
     passing: Vec<Session>,
     /// The account whose kept sign-in is being used right now.
     pub resuming: Option<String>,
@@ -355,6 +361,7 @@ impl Launcher {
             asks_code: None,
             code_ask: String::new(),
             signing_in: false,
+            checking_mods: false,
             passing: Vec::new(),
             resuming: None,
             adding: false,
@@ -479,6 +486,8 @@ impl Launcher {
             Some(name) => apart::folder(&folder, name),
             None => folder,
         };
+        self.mods.rules =
+            self.info.as_ref().map_or_else(Arc::default, |info| Arc::clone(&info.banned_mods.all));
         self.mods.open(folder)
     }
 
@@ -1017,10 +1026,60 @@ impl Launcher {
         let Some(info) = &self.info else {
             return Task::none();
         };
+        let rules = Arc::clone(&info.banned_mods.all);
         let bare = std::mem::take(&mut self.bare);
         let folder = if bare { apart::bare(&self.folder()) } else { self.folder_of(&signed.name) };
-        let started = folder.and_then(|folder| play::start(&folder, &self.own, info, signed));
-        match started {
+        let folder = match folder {
+            Ok(folder) => folder,
+            Err(why) => return self.fail(Place::Files, why),
+        };
+        if bare || rules.is_empty() {
+            return self.launch(&folder, signed);
+        }
+        // Nothing else signs in or starts meanwhile.
+        self.signing_in = true;
+        self.checking_mods = true;
+        self.resuming = Some(signed.name.clone());
+        let signed = Box::new(signed.clone());
+        work(move || {
+            let checked = catch_unwind(AssertUnwindSafe(|| rules::enforce(&rules, &folder)));
+            let checked = checked.unwrap_or_else(|_| Err("The mods could not be checked.".into()));
+            Message::ModsChecked(signed, folder, checked)
+        })
+    }
+
+    fn mods_checked(
+        &mut self,
+        signed: &SignedIn,
+        folder: &std::path::Path,
+        checked: Result<(Vec<Broken>, Option<String>), String>,
+    ) -> Task<Message> {
+        self.signing_in = false;
+        self.checking_mods = false;
+        self.resuming = None;
+        let (broken, unread) = match checked {
+            Ok(checked) => checked,
+            Err(why) => return self.fail(Place::Files, why),
+        };
+        if let Some(why) = unread {
+            self.say(&format!("Not every rule about mods was checked. {why}"));
+        }
+        if !broken.is_empty() {
+            let server = self.info.as_ref().map_or("The server", |info| &info.name);
+            let why = rules::told(server, &broken);
+            return self.fail(Place::Files, why);
+        }
+        if !matches!(self.files, Files::Ready) || self.plays(&signed.name) {
+            return Task::none();
+        }
+        self.launch(folder, signed)
+    }
+
+    fn launch(&mut self, folder: &std::path::Path, signed: &SignedIn) -> Task<Message> {
+        let Some(info) = &self.info else {
+            return Task::none();
+        };
+        match play::start(folder, &self.own, info, signed) {
             Ok(game) => {
                 self.trouble = None;
                 self.crashed = None;
@@ -1489,6 +1548,9 @@ impl Launcher {
                 return check;
             }
             Message::SignedIn(answer) => return self.sign_in_answered(answer),
+            Message::ModsChecked(signed, folder, checked) => {
+                return self.mods_checked(&signed, &folder, checked);
+            }
             Message::Folder(None) => {}
             Message::Folder(Some(folder)) => {
                 // A server that hands out no files plays from a game that is there.
@@ -1656,6 +1718,10 @@ impl Launcher {
     fn enter(&mut self, info: ServerInfo) -> Task<Message> {
         let banner = self.fetch_banner(&info);
         self.say(&format!("{} plays build {}.", info.name, info.build));
+        if info.banned_mods.ignored > 0 {
+            let count = info.banned_mods.ignored;
+            self.say(&format!("{count} of the server's rules about mods cannot be read."));
+        }
         self.info = Some(info);
         let (server, name) = (self.server.clone().unwrap_or_default(), self.settings.name.clone());
         if kept::adopt(&server, &name) {
@@ -2143,6 +2209,54 @@ pub mod tests {
         launcher.settings.add_account(&server, "anna");
         let _ = launcher.update(Message::PlayTogether);
         assert!(launcher.games.is_empty() && launcher.queue.is_empty() && launcher.asks_name());
+    }
+
+    #[test]
+    fn mods_that_break_a_rule_are_named_before_a_game_starts() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        for name in ["anna", "bert"] {
+            signed_in(&mut launcher, name);
+        }
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let exe = launcher.folder().join(play::EXE);
+        std::fs::remove_file(&exe).unwrap();
+        std::fs::copy(system.join("System32/where.exe"), &exe).unwrap();
+        let rules = r#"[{"name": "Bright Hat", "why": "It hides players.", "path": "ui/a"}]"#;
+        launcher.info.as_mut().unwrap().banned_mods = serde_json::from_str(rules).unwrap();
+        let folder = launcher.folder();
+        let signed = || Box::new(play::signed("anna"));
+
+        launcher.queue = ["anna".to_owned(), "bert".to_owned()].into();
+        let _ = launcher.update(Message::Tick);
+        assert!(launcher.signing_in && launcher.checking_mods && launcher.games.is_empty());
+        assert_eq!(launcher.queue.len(), 1, "the next one waits");
+        press(&mut launcher, "", "rules-checking");
+        let _ = launcher.update(Message::Play("bert".into()));
+        assert!(launcher.games.is_empty());
+
+        let broken = Broken {
+            file: folder.join("mods/a.tmod"),
+            name: "Bright Hat".into(),
+            why: "It hides players.".into(),
+        };
+        let checked = Ok((vec![broken], None));
+        let _ = launcher.update(Message::ModsChecked(signed(), folder.clone(), checked));
+        assert!(launcher.games.is_empty() && launcher.queue.is_empty() && !launcher.signing_in);
+        let (_, why) = launcher.trouble.clone().unwrap();
+        assert!(why.starts_with("Example does not allow Bright Hat"), "{why}");
+        press(&mut launcher, "", "rules-broken");
+
+        let _ = launcher.update(Message::Play("anna".into()));
+        assert!(launcher.checking_mods && launcher.trouble.is_none());
+        let checked = Ok((Vec::new(), Some("The Mods hub cannot be reached.".into())));
+        let _ = launcher.update(Message::ModsChecked(signed(), folder, checked));
+        assert_eq!(launcher.games.len(), 1);
+
+        // Without mods there is nothing to check.
+        let _ = launcher.update(Message::PlayBare("bert".into()));
+        assert!(!launcher.checking_mods);
+        assert_eq!(launcher.games.len(), 2);
     }
 
     #[test]
