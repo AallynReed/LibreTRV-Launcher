@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use ureq::Agent;
 
-use crate::server;
+use crate::{look, server};
 
 const LIST_MAX: u64 = 16 * 1024 * 1024;
 const WORKERS: usize = 8;
@@ -45,6 +45,8 @@ pub struct Progress {
     pub done: AtomicU64,
     pub total: AtomicU64,
     pub stop: AtomicBool,
+    /// The file begun last.
+    pub file: Mutex<String>,
 }
 
 impl Progress {
@@ -204,6 +206,29 @@ pub fn missing<'a>(
     Ok(lacking)
 }
 
+/// Refuses to fetch `files` into `folder` when its disk has no room for them.
+pub fn fits(folder: &Path, files: &[&FileEntry]) -> Result<(), String> {
+    let parts = fs::read_dir(folder.join(OWN).join("parts")).into_iter().flatten().flatten();
+    let there: u64 = parts.filter_map(|part| Some(part.metadata().ok()?.len())).sum();
+    let need = files.iter().map(|file| file.size).sum::<u64>().saturating_sub(there);
+    let whole = std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned());
+    let Ok(disks) = sysinfo::Disks::new_with_refreshed_list() else {
+        return Ok(());
+    };
+    let disk = disks
+        .iter()
+        .filter(|disk| whole.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().as_os_str().len());
+    match disk.map(sysinfo::Disk::available_space) {
+        Some(free) if free < need => Err(format!(
+            "The game needs {} more, and the disk has {} free. Make room, or choose another folder in Settings.",
+            look::size(need),
+            look::size(free)
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Fetches `files` from `base` into `folder`. What is fetched stays when it stops halfway.
 pub fn fetch(
     agent: &Agent,
@@ -225,6 +250,7 @@ pub fn fetch(
     let memory = Mutex::new(remembered(folder));
     let result = each(&groups, |group| {
         let part = parts.join(&group[0].sha256);
+        lock(&progress.file).clone_from(&group[0].path);
         download(agent, base, group[0], &part, progress)?;
         for (place, file) in group.iter().enumerate() {
             let to = folder.join(&file.path);
@@ -475,7 +501,7 @@ fn remember(folder: &Path, memory: &Memory) {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 

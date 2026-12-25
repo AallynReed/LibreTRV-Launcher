@@ -186,6 +186,7 @@ pub fn running(own: &Path) -> Vec<Game> {
         process: Process::Found(trace),
         ticket: None,
         since: Instant::now().checked_sub(TICKET_STAYS).unwrap_or_else(Instant::now),
+        crashed: false,
     });
     found.collect()
 }
@@ -196,13 +197,22 @@ pub struct Game {
     process: Process,
     ticket: Option<PathBuf>,
     since: Instant,
+    /// Windows ended the game for an error in it.
+    pub crashed: bool,
 }
 
 impl Game {
     /// Whether the game still runs. The ticket's file goes once the game has had time to read it.
     pub fn runs(&mut self) -> bool {
         let runs = match &mut self.process {
-            Process::Own(child) => matches!(child.try_wait(), Ok(None)),
+            Process::Own(child) => match child.try_wait() {
+                Ok(None) => true,
+                Ok(Some(ended)) => {
+                    self.crashed = is_crash(ended.code());
+                    false
+                }
+                Err(_) => false,
+            },
             Process::Found(trace) => trace.runs(),
         };
         if !runs || self.since.elapsed() > TICKET_STAYS {
@@ -223,6 +233,11 @@ impl Game {
             self.ticket = Some(path);
         }
     }
+}
+
+/// Whether an exit code is one that Windows gives for an error, such as 0xC0000005.
+fn is_crash(code: Option<i32>) -> bool {
+    code.is_some_and(|code| code as u32 >= 0xC000_0000 && code != -1)
 }
 
 impl Drop for Game {
@@ -262,6 +277,7 @@ pub fn start(
             process: Process::Own(child),
             ticket: Some(file),
             since: Instant::now(),
+            crashed: false,
         }),
         Err(error) => {
             let _ = fs::remove_file(&file);
@@ -319,7 +335,7 @@ impl Game {
     pub fn running(name: &str) -> Self {
         let trace = Trace::of(name, std::process::id()).unwrap();
         let process = Process::Found(trace);
-        Self { name: name.into(), process, ticket: None, since: Instant::now() }
+        Self { name: name.into(), process, ticket: None, since: Instant::now(), crashed: false }
     }
 }
 
@@ -392,6 +408,12 @@ mod tests {
         assert!(told(403, "").0 && !told(429, "Wait.").0 && !told(503, "down").0);
         assert!(!told(200, "<html>").0 && !told(502, "<html>").0);
         assert!(!told(200, r#"{"name": "x", "ticket": "none"}"#).0);
+    }
+
+    #[test]
+    fn an_error_is_told_from_an_ordinary_end() {
+        let codes = [0xC000_0005_u32 as i32, 0xC000_0409_u32 as i32, 0, 1, -1];
+        assert_eq!(codes.map(|code| is_crash(Some(code))), [true, true, false, false, false]);
     }
 
     #[test]

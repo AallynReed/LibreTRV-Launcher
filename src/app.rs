@@ -62,6 +62,8 @@ pub enum Message {
     /// Shows the login name of an account, or hides it again.
     Reveal(String),
     RevealTyped,
+    /// Starts the game of an account without any mods, once.
+    PlayBare(String),
     /// The In-Game Name of the account with this login name.
     Shown(String, Option<String>),
     ShowAccounts,
@@ -167,6 +169,12 @@ pub struct Launcher {
     /// Starts the game as soon as the sign-in is there.
     then_play: bool,
     pub games: Vec<Game>,
+    /// The account whose game crashed last.
+    pub crashed: Option<String>,
+    /// The next start has no mods.
+    bare: bool,
+    /// How much was downloaded when, over the last seconds.
+    pace: VecDeque<(Instant, u64)>,
     /// What went wrong last, and where the window shows it.
     pub trouble: Option<(Place, String)>,
     pub settings_open: bool,
@@ -218,6 +226,9 @@ impl Launcher {
             adding: false,
             then_play: false,
             games: play::running(&own),
+            crashed: None,
+            bare: false,
+            pace: VecDeque::new(),
             trouble: None,
             settings_open: false,
             mods_open: false,
@@ -380,6 +391,29 @@ impl Launcher {
         matches!(self.files, Files::Checking | Files::Fetching)
     }
 
+    /// Bytes a second and seconds left of the download, once they can be told.
+    pub fn speed(&self) -> Option<(u64, u64)> {
+        let (first, last) = (self.pace.front()?, self.pace.back()?);
+        let time = last.0.duration_since(first.0).as_secs_f64();
+        let speed = last.1.saturating_sub(first.1) as f64 / time;
+        if time < 2.0 || speed < 1.0 {
+            return None;
+        }
+        let left = self.progress.total.load(Ordering::Relaxed).saturating_sub(last.1);
+        Some((speed as u64, (left as f64 / speed).ceil() as u64))
+    }
+
+    fn measure(&mut self) {
+        let now = Instant::now();
+        let recent = self.pace.back().is_some_and(|(at, _)| now - *at < Duration::from_millis(500));
+        if matches!(self.files, Files::Fetching) && !recent {
+            self.pace.push_back((now, self.progress.done.load(Ordering::Relaxed)));
+            if self.pace.len() > 20 {
+                self.pace.pop_front();
+            }
+        }
+    }
+
     pub fn typed_both(&self) -> bool {
         let code = self.asks_code.is_none() || !self.code.trim().is_empty();
         !self.name.trim().is_empty() && !self.password.is_empty() && code
@@ -462,11 +496,15 @@ impl Launcher {
         };
         self.progress = Arc::default();
         self.trouble = None;
+        self.pace.clear();
         self.files = Files::Fetching;
         let (agent, progress) = (self.agent.clone(), Arc::clone(&self.progress));
         work(move || {
-            let fetched = files::missing(&list, &folder, false, &Progress::default())
-                .and_then(|lacking| files::fetch(&agent, &base, &folder, &lacking, &progress));
+            let fetched =
+                files::missing(&list, &folder, false, &Progress::default()).and_then(|lacking| {
+                    files::fits(&folder, &lacking)?;
+                    files::fetch(&agent, &base, &folder, &lacking, &progress)
+                });
             Message::Fetched(fetched)
         })
     }
@@ -625,12 +663,13 @@ impl Launcher {
         let Some(info) = &self.info else {
             return Task::none();
         };
-        let started = self
-            .folder_of(&signed.name)
-            .and_then(|folder| play::start(&folder, &self.own, info, signed));
+        let bare = std::mem::take(&mut self.bare);
+        let folder = if bare { apart::bare(&self.folder()) } else { self.folder_of(&signed.name) };
+        let started = folder.and_then(|folder| play::start(&folder, &self.own, info, signed));
         match started {
             Ok(game) => {
                 self.trouble = None;
+                self.crashed = None;
                 self.games.push(game);
                 play::remember(&self.own, &self.games);
                 if self.accounts().len() > 1 {
@@ -651,7 +690,10 @@ impl Launcher {
             return self.ask_server();
         }
         match &self.files {
-            Files::Checking => Task::none(),
+            Files::Checking => {
+                self.progress.stop.store(true, Ordering::Relaxed);
+                Task::none()
+            }
             Files::Unknown => {
                 self.trouble = None;
                 self.check(false)
@@ -717,7 +759,14 @@ impl Launcher {
                 self.settings.keep = keep;
                 self.save();
             }
-            Message::Play(name) => return self.play(name),
+            Message::Play(name) => {
+                self.bare = false;
+                return self.play(name);
+            }
+            Message::PlayBare(name) => {
+                self.bare = true;
+                return self.play(name);
+            }
             Message::SignOut(name) => self.sign_out(&name),
             Message::ShowAccounts => {
                 self.trouble = None;
@@ -821,6 +870,7 @@ impl Launcher {
             Message::CheckAll => {
                 self.settings_open = false;
                 self.trouble = None;
+                self.crashed = None;
                 return self.check(true);
             }
             Message::Open(url) => open(&url),
@@ -834,6 +884,9 @@ impl Launcher {
             Message::Checked(Ok((list, lacks))) => self.files = Files::Lacking(list, lacks),
             Message::Checked(Err(why)) => {
                 self.files = Files::Unknown;
+                if why == files::STOPPED {
+                    return Task::none();
+                }
                 return self.fail(Place::Files, why);
             }
             Message::Fetched(Ok(())) => return self.check(false),
@@ -1014,18 +1067,21 @@ impl Launcher {
     }
 
     fn tick(&mut self) -> Task<Message> {
+        self.measure();
         let ended: Vec<Game> = self.games.extract_if(.., |game| !game.runs()).collect();
         if ended.is_empty() {
             return Task::none();
         }
         play::remember(&self.own, &self.games);
         let soon = ended.iter().find(|game| game.age() < TOO_SOON);
-        if let Some(game) = soon {
-            let why =
-                format!("The game of {} closed right after it started.", self.label(&game.name));
+        let crashed = ended.iter().find(|game| game.crashed).or(soon);
+        if let Some(game) = crashed {
+            let how = if game.crashed { "crashed" } else { "closed right after it started" };
+            let why = format!("The game of {} {how}.", self.label(&game.name));
+            self.crashed = Some(game.name.clone());
             self.trouble = Some((Place::Files, why));
         }
-        if soon.is_none() && !self.games.is_empty() {
+        if crashed.is_none() && !self.games.is_empty() {
             return Task::none();
         }
         window::latest().and_then(|id| window::minimize(id, false))
@@ -1205,6 +1261,39 @@ pub mod tests {
         launcher.games.clear();
         press(&mut launcher, "Sign out", "after");
         assert_eq!(launcher.accounts(), ["bert"]);
+    }
+
+    #[test]
+    fn a_crash_offers_help() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        signed_in(&mut launcher, "anna");
+        launcher.crashed = Some("anna".into());
+        launcher.trouble = Some((Place::Files, "The game of anna crashed.".into()));
+        assert_eq!(press(&mut launcher, "Start without mods", "crashed"), 1);
+        let bare = own.path().join("Game/Accounts/without mods");
+        assert!(bare.join("mods").is_dir() && bare.join(play::EXE).exists());
+        assert!(launcher.trouble.is_some() && !launcher.bare, "an empty file is no game");
+        assert_eq!(press(&mut launcher, "Check the files", "crashed-bare"), 1);
+        assert!(launcher.crashed.is_none());
+    }
+
+    #[test]
+    fn the_download_tells_its_speed() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        launcher.files = Files::Fetching;
+        launcher.progress.total.store(100_000_000, Ordering::Relaxed);
+        launcher.progress.done.store(40_000_000, Ordering::Relaxed);
+        *files::lock(&launcher.progress.file) = "blueprints/some_file.blueprint".into();
+        let now = Instant::now();
+        let before = now.checked_sub(Duration::from_secs(4)).unwrap();
+        launcher.pace = [(before, 20_000_000), (now, 40_000_000)].into();
+        assert_eq!(launcher.speed(), Some((5_000_000, 12)));
+        press(&mut launcher, "Stop", "fetching");
+        assert!(launcher.progress.stop.load(Ordering::Relaxed));
+        launcher.pace.pop_back();
+        assert_eq!(launcher.speed(), None);
     }
 
     #[test]

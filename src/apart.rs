@@ -27,7 +27,18 @@ pub fn folder(game: &Path, name: &str) -> PathBuf {
 pub fn prepare(game: &Path, name: &str) -> Result<PathBuf, String> {
     let own = folder(game, name);
     line_up(game, &own)
-        .map_err(|error| format!("{name}'s own mods could not be set up: {error}."))?;
+        .map_err(|error| format!("The account's own mods could not be set up: {error}."))?;
+    Ok(own)
+}
+
+/// A game folder without any mods.
+pub fn bare(game: &Path) -> Result<PathBuf, String> {
+    let own = game.join(FOLDERS).join("without mods");
+    let mods = own.join(MODS);
+    let _ = fs::remove_dir_all(&mods);
+    fs::create_dir_all(&mods)
+        .and_then(|()| line_up(game, &own))
+        .map_err(|error| format!("The game could not be set up without mods: {error}."))?;
     Ok(own)
 }
 

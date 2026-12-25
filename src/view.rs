@@ -10,6 +10,7 @@ use iced::{Alignment, Color, ContentFit, Element, Length, mouse};
 
 use crate::VERSION;
 use crate::app::{Files, Launcher, Message, Place};
+use crate::files;
 use crate::look::{self, strong, words};
 use crate::mods_view::{self, TABS};
 
@@ -249,7 +250,7 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
     }
     match &app.files {
         Files::Unknown => ("Check again", true, String::new()),
-        Files::Checking => ("Play", false, "Checking the game's files.".into()),
+        Files::Checking => ("Stop", true, "Checking the game's files.".into()),
         Files::Lacking(_, lacks) => {
             let size = look::size(lacks.bytes);
             if lacks.all {
@@ -261,7 +262,10 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
         Files::Fetching => {
             let done = look::size(app.progress.done.load(Ordering::Relaxed));
             let total = look::size(app.progress.total.load(Ordering::Relaxed));
-            ("Stop", true, format!("Downloading, {done} of {total}."))
+            let rest = app.speed().map_or_else(String::new, |(speed, left)| {
+                format!(" {} a second, {} left.", look::size(speed), time(left))
+            });
+            ("Stop", true, format!("{done} of {total}.{rest}"))
         }
         Files::Ready if app.signing_in => ("Play", false, "Signing in.".into()),
         Files::Ready if app.asks_name() => ("Play", app.typed_both(), "Sign in to play.".into()),
@@ -273,6 +277,24 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
             None => ("Play", false, String::new()),
         },
     }
+}
+
+/// `seconds` as a player reads them.
+fn time(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3600 => format!("{} min", seconds.div_ceil(60)),
+        _ => format!("{} h {} min", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
+/// What to try after a crash.
+fn help<'a>(app: &Launcher) -> Option<Part<'a>> {
+    let name = app.crashed.clone()?;
+    let free = app.games.is_empty() && matches!(app.files, Files::Ready);
+    let check = free.then(|| link("Check the files", Message::CheckAll));
+    let bare = (!app.plays(&name)).then(|| link("Start without mods", Message::PlayBare(name)));
+    Some(row![].push(check).push(bare).spacing(18).into())
 }
 
 fn game(app: &Launcher) -> Part<'_> {
@@ -292,8 +314,14 @@ fn game(app: &Launcher) -> Part<'_> {
     if !under.is_empty() {
         side = side.push(words(under, 15.0, look::INK_2));
     }
+    if matches!(app.files, Files::Fetching) {
+        let file = files::lock(&app.progress.file).clone();
+        let name = file.rsplit('/').next().unwrap_or_default();
+        side = side.push(words(look::short(name, 44), 13.0, look::INK_2));
+    }
     let foot = row![space::horizontal(), link("Settings", Message::OpenSettings)];
     side.push(trouble(app, Place::Files))
+        .push(help(app))
         .push(trouble(app, Place::Server))
         .push(space::vertical())
         .push(foot)
