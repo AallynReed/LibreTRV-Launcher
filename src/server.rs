@@ -40,6 +40,10 @@ pub struct ServerInfo {
     /// The page to make an account at, when the server takes sign-ups there.
     #[serde(default)]
     pub sign_up: Option<String>,
+    /// The address that `/api/v1/` of the server's public API follows. Without it there is no
+    /// Home tab.
+    #[serde(default)]
+    pub api: Option<String>,
     /// Whether the server has its account page for the launcher too.
     #[serde(default)]
     pub account: bool,
@@ -70,7 +74,7 @@ impl ServerInfo {
             return Err(t!("server.the_server_sent_details_that_this").into());
         }
         secure(&self.login)?;
-        let others = [&self.files, &self.banner, &self.banner_link, &self.sign_up];
+        let others = [&self.files, &self.banner, &self.banner_link, &self.sign_up, &self.api];
         for url in others.into_iter().flatten() {
             secure(url)?;
         }
@@ -139,12 +143,21 @@ fn listed(bytes: &[u8]) -> Option<Vec<String>> {
 }
 
 pub fn get(agent: &Agent, url: &str, most: u64) -> Result<Vec<u8>, String> {
+    let found = found(agent, url, most)?;
+    found.ok_or_else(|| t!("server.the_server_answered_with_error", status = 404))
+}
+
+/// What is at `url`, none when nothing is there.
+pub fn found(agent: &Agent, url: &str, most: u64) -> Result<Option<Vec<u8>>, String> {
     let mut answer = agent.get(url).call().map_err(|error| unreachable(&error))?;
+    if answer.status() == 404 {
+        return Ok(None);
+    }
     if answer.status() != 200 {
         return Err(t!("server.the_server_answered_with_error", status = answer.status().as_u16()));
     }
     let body = answer.body_mut().with_config().limit(most);
-    body.read_to_vec().map_err(|error| unreachable(&error))
+    body.read_to_vec().map(Some).map_err(|error| unreachable(&error))
 }
 
 pub fn unreachable(error: &ureq::Error) -> String {
@@ -180,6 +193,7 @@ mod tests {
             banner: None,
             banner_link: None,
             sign_up: None,
+            api: None,
             account: false,
             theme: None,
             discord_app: None,

@@ -11,7 +11,7 @@ use crate::look::{self, strong, words};
 use crate::mods::{Found, Message as Do, Mine, Mods, Page, Sort};
 use crate::play;
 use crate::view::{Part, hint, link, plain, steady, tab};
-use crate::{account_view, assign, share};
+use crate::{account_view, assign, home, share};
 
 pub fn view(app: &Launcher) -> Part<'_> {
     let mods = &app.mods;
@@ -397,9 +397,11 @@ pub fn tabs(app: &Launcher) -> Part<'_> {
     let mods = tab(t!("mods_view.mods"), app.mods_open, Message::ShowMods(true));
     let news =
         (count > 0).then(|| words(many!(count, "mods_view.updates", count), 13.0, look::MARK));
-    let play = !app.mods_open && !app.shots.open && !app.account.open;
+    let play = !app.mods_open && !app.shots.open && !app.account.open && !app.at_home();
     let shots = tab(t!("mods_view.screenshots"), app.shots.open, Message::ShowShots);
-    let tabs = row![tab(t!("mods_view.play"), play, Message::ShowMods(false)), mods]
+    let tabs = row![tab(t!("mods_view.play"), play, Message::ShowMods(false))]
+        .push(home::heading(app))
+        .push(mods)
         .push(news)
         .push(shots);
     let tabs = tabs.push(account_view::heading(app));
@@ -409,12 +411,15 @@ pub fn tabs(app: &Launcher) -> Part<'_> {
             .spacing(12)
             .align_y(Alignment::Center)
     });
-    let tabs = tabs.push(space::horizontal()).push(newer).spacing(6).align_y(Alignment::Center);
+    let tabs = tabs.spacing(6).align_y(Alignment::Center);
     let line = |line, high| {
         let line = container(line).padding([0, 28]).width(Length::Fill).align_y(Alignment::Center);
         line.height(Length::Fixed(high)).style(look::filled(look::PANEL))
     };
-    column![line(tabs, TABS)].push(servers(app).map(|servers| line(servers, SERVERS))).into()
+    column![line(tabs, TABS)]
+        .push(servers(app).map(|servers| line(servers, SERVERS)))
+        .push(newer.map(|newer| line(newer, NEWER)))
+        .into()
 }
 
 /// The servers to go to, when there are several.
@@ -435,11 +440,14 @@ fn servers(app: &Launcher) -> Option<iced::widget::Row<'_, Message>> {
 
 /// The height of [`tabs`].
 pub fn high(app: &Launcher) -> f32 {
-    if app.settings.servers().len() < 2 { TABS } else { TABS + SERVERS }
+    let servers = if app.settings.servers().len() < 2 { 0.0 } else { SERVERS };
+    let newer = if app.newer.is_none() { 0.0 } else { NEWER };
+    TABS + servers + newer
 }
 
 const TABS: f32 = 48.0;
 const SERVERS: f32 = 50.0;
+const NEWER: f32 = 40.0;
 
 fn thousands(number: i64) -> String {
     let digits = number.max(0).to_string();

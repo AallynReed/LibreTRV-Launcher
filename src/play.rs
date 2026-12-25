@@ -373,6 +373,7 @@ mod tests {
             banner: None,
             banner_link: None,
             sign_up: None,
+            api: None,
             account: false,
             theme: None,
             discord_app: None,

@@ -580,3 +580,17 @@ get_it = 取得
 the_pack_is_gone = この MOD パックの MOD は Mods hub にありません。
 links_do_not_open = libretrv: リンクをランチャーで開くように設定できませんでした：{error}。
 links_could_not_be_removed = libretrv: リンクの設定を解除できませんでした：{error}。
+
+[home]
+home = ホーム
+players_online = {count} 人がオンライン
+todays_bonus = 今日のボーナス
+on_now = 開催中
+next_event = 次のイベント
+starts = {at}に開始
+ends = {at}に終了
+contest_winners = コンテストの勝者
+ended = {at}に終了しました
+news = お知らせ
+nothing_to_show = 今、サーバーから表示するものはありません。
+look_again = もう一度見る

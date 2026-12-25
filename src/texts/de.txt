@@ -580,3 +580,17 @@ get_it = Holen
 the_pack_is_gone = Der Mods hub hat keine Mods in diesem Modpack.
 links_do_not_open = Windows öffnet libretrv:-Links nicht mit dem Launcher: {error}.
 links_could_not_be_removed = Der Launcher konnte das Öffnen von libretrv:-Links nicht beenden: {error}.
+
+[home]
+home = Start
+players_online = {count} Spieler online|{count} Spieler online
+todays_bonus = Heutiger Bonus
+on_now = Jetzt an
+next_event = Nächstes Event
+starts = Beginnt {at}
+ends = Endet {at}
+contest_winners = Sieger der Wettkämpfe
+ended = Endete {at}
+news = Neuigkeiten
+nothing_to_show = Der Server hat hier gerade nichts zu zeigen.
+look_again = Erneut nachsehen

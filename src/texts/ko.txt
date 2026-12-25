@@ -580,3 +580,17 @@ get_it = 받기
 the_pack_is_gone = Mods hub의 이 모드팩에는 모드가 없습니다.
 links_do_not_open = Windows가 libretrv: 링크를 런처로 열지 못합니다: {error}.
 links_could_not_be_removed = 런처가 libretrv: 링크 열기를 그만두지 못했습니다: {error}.
+
+[home]
+home = 홈
+players_online = {count}명 접속 중
+todays_bonus = 오늘의 보너스
+on_now = 진행 중
+next_event = 다음 이벤트
+starts = {at} 시작
+ends = {at} 끝남
+contest_winners = 대회 우승자
+ended = {at} 끝남
+news = 소식
+nothing_to_show = 지금은 서버에서 보여 줄 것이 없습니다.
+look_again = 다시 보기

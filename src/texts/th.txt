@@ -580,3 +580,17 @@ get_it = รับ
 the_pack_is_gone = Mods hub ไม่มีม็อด^ในชุดนี้
 links_do_not_open = Windows ไม่เปิดลิงก์ libretrv: ด้วยตัวเปิดเกม: {error}
 links_could_not_be_removed = ตัวเปิดเกม^เลิกเปิดลิงก์ libretrv: ไม่ได้: {error}
+
+[home]
+home = หน้าแรก
+players_online = ออนไลน์ {count} คน
+todays_bonus = โบนัสวันนี้
+on_now = ตอนนี้
+next_event = กิจกรรมถัดไป
+starts = เริ่ม {at}
+ends = สิ้นสุด {at}
+contest_winners = ผู้ชนะการแข่งขัน
+ended = สิ้นสุด {at}
+news = ข่าว
+nothing_to_show = ตอนนี้เซิร์ฟเวอร์^ไม่มีอะไร^จะแสดงที่นี่
+look_again = ดูอีกครั้ง

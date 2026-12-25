@@ -10,6 +10,7 @@ mod app;
 mod assign;
 mod discord;
 mod files;
+mod home;
 mod install;
 mod kept;
 mod keys;

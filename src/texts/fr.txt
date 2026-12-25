@@ -580,3 +580,17 @@ get_it = L'obtenir
 the_pack_is_gone = Le Mods hub n'a aucun mod dans ce pack.
 links_do_not_open = Windows n'ouvre pas les liens libretrv: avec le launcher : {error}.
 links_could_not_be_removed = Le launcher n'a pas pu cesser d'ouvrir les liens libretrv: ; {error}.
+
+[home]
+home = Accueil
+players_online = {count} joueur en ligne|{count} joueurs en ligne
+todays_bonus = Bonus du jour
+on_now = En ce moment
+next_event = Prochain événement
+starts = Commence {at}
+ends = Se termine {at}
+contest_winners = Gagnants des concours
+ended = Terminé {at}
+news = Nouvelles
+nothing_to_show = Le serveur n'a rien à montrer ici pour l'instant.
+look_again = Regarder de nouveau

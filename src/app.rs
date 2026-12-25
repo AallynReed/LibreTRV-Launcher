@@ -28,7 +28,7 @@ use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings, Shade, TextSize};
 use crate::shots::{self, Shots};
 use crate::texts::{self, Language};
-use crate::{VERSION, apart, kept, keys, link, look, moving, one, pc, share, update, view};
+use crate::{VERSION, apart, home, kept, keys, link, look, moving, one, pc, share, update, view};
 
 /// A sign-in is good for 12 hours on the server; the launcher asks again a little before.
 const SIGN_IN_LASTS: Duration = Duration::from_secs(11 * 3600);
@@ -146,6 +146,7 @@ pub enum Message {
     Parted(String, Result<(), String>),
     Mods(mods::Message),
     Link(link::Message),
+    Home(home::Message),
     CloseSettings,
     ChooseFolder,
     CheckAll,
@@ -316,6 +317,7 @@ pub struct Launcher {
     /// What a web page wants, over everything else.
     pub link: Option<link::Page>,
     pub mods_open: bool,
+    pub home: home::Home,
     pub shots: Shots,
     pub account: account::Page,
     /// The accounts that still have to start, one after the other.
@@ -419,6 +421,7 @@ impl Launcher {
             moving: None,
             link: None,
             mods_open: false,
+            home: home::Home::default(),
             shots: Shots::default(),
             account: account::Page::default(),
             queue: VecDeque::new(),
@@ -543,7 +546,7 @@ impl Launcher {
         let (files, others): (Vec<_>, Vec<_>) =
             files.into_iter().partition(|file| file.is_file() && fits(file));
         self.mods_open = true;
-        self.shots.open = false;
+        (self.shots.open, self.home.open) = (false, false);
         self.account.hide();
         self.mods.trouble =
             (!others.is_empty()).then(|| t!("app.only_tmod_zip_and_tpack_files").into());
@@ -896,7 +899,7 @@ impl Launcher {
         };
         if matches!(message, account::Message::Show) {
             self.mods_open = false;
-            self.shots.open = false;
+            (self.shots.open, self.home.open) = (false, false);
             let known: Vec<String> = self.accounts().into_iter().map(str::to_owned).collect();
             let known: Vec<&str> = known.iter().map(String::as_str).collect();
             let chosen = self.chosen().map(str::to_owned);
@@ -1034,10 +1037,29 @@ impl Launcher {
         self.adding || self.accounts().is_empty()
     }
 
+    /// Where the server's public API is.
+    pub fn api(&self) -> Option<&str> {
+        self.info.as_ref()?.api.as_deref()
+    }
+
+    /// Whether the Home tab is shown. It goes when the server names no API any more.
+    pub fn at_home(&self) -> bool {
+        self.home.open && self.api().is_some()
+    }
+
+    /// Asks what is going on, for the Home tab.
+    fn look_around(&mut self, now: bool) -> Task<Message> {
+        let api = self.api().map(str::to_owned).filter(|_| self.home.open);
+        api.map_or_else(Task::none, |api| self.home.look(&self.agent, &api, now))
+    }
+
     /// Whether the player comes back from making an account and has not typed its name yet.
     fn awaits_name(&self) -> bool {
-        let elsewhere =
-            self.settings_open || self.mods_open || self.shots.open || self.account.open;
+        let elsewhere = self.settings_open
+            || self.mods_open
+            || self.shots.open
+            || self.account.open
+            || self.at_home();
         self.signing_up && self.asks_name() && self.name.is_empty() && !elsewhere
     }
 
@@ -1308,6 +1330,7 @@ impl Launcher {
         self.banners.clear();
         self.revealed.clear();
         self.mods.leave();
+        self.home = home::Home::default();
         (self.mods_open, self.shots.open, self.adding) = (false, false, false);
         self.signing_up = false;
         (self.newer, self.trouble, self.crashed) = (None, None, None);
@@ -1493,8 +1516,20 @@ impl Launcher {
                     return self.fail(Place::SignIn, why);
                 }
             }
+            Message::Home(home::Message::Show) => {
+                (self.mods_open, self.shots.open, self.home.open) = (false, false, true);
+                self.account.hide();
+                return self.look_around(false);
+            }
+            Message::Home(home::Message::Again) => return self.look_around(true),
+            Message::Home(home::Message::Said(api, said)) => {
+                if let Some(why) = &said.trouble {
+                    self.say(why);
+                }
+                self.home.said(&api, said);
+            }
             Message::ShowShots => {
-                self.mods_open = false;
+                (self.mods_open, self.home.open) = (false, false);
                 self.account.hide();
                 return self.shots.show();
             }
@@ -1502,7 +1537,7 @@ impl Launcher {
             Message::Shots(message) => return self.shots.update(message),
             Message::ShowMods(show) => {
                 self.mods_open = show;
-                self.shots.open = false;
+                (self.shots.open, self.home.open) = (false, false);
                 self.account.hide();
                 if show {
                     return self.open_mods();
@@ -1666,12 +1701,13 @@ impl Launcher {
                 // Not every launcher at the same moment.
                 self.see_windows();
                 let spread = Duration::from_millis(u64::from(std::process::id()) * 7919 % 180_000);
-                return self.look(Duration::from_secs(9 * 60) + spread);
+                let news = self.look(Duration::from_secs(9 * 60) + spread);
+                return Task::batch([news, self.look_around(false)]);
             }
             Message::Focused => {
                 self.unfocused = false;
                 self.see_windows();
-                let news = self.look(STALE);
+                let news = Task::batch([self.look(STALE), self.look_around(false)]);
                 return if self.awaits_name() {
                     Task::batch([operation::focus("name"), news])
                 } else {
@@ -1885,7 +1921,7 @@ impl Launcher {
 
     /// Opens the Mods tab at the mods that every account plays with but those with their own.
     fn show_shared_mods(&mut self) -> Task<Message> {
-        self.shots.open = false;
+        (self.shots.open, self.home.open) = (false, false);
         self.account.hide();
         self.mods_open = true;
         (self.mods_of, self.assign) = (None, None);
@@ -2140,6 +2176,7 @@ impl Launcher {
                     && !self.mods_open
                     && !self.shots.open
                     && !self.account.open
+                    && !self.at_home()
                     && !matches!(self.files, Files::Fetching | Files::Moving) =>
             {
                 return self.main();
@@ -2921,6 +2958,53 @@ pub mod tests {
         launcher.shots.load();
         press(&mut launcher, "Play", "shots");
         assert!(!launcher.shots.open);
+    }
+
+    #[test]
+    fn home_shows_what_goes_on() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        let sees = |launcher: &Launcher, words: &str| {
+            let mut window: Simulator<Message> = Simulator::new(view::view(launcher));
+            window.find(words).is_ok()
+        };
+        assert!(!sees(&launcher, "Home"), "this server names no API");
+        let api = "https://trv.example.org";
+        let info = launcher.info.as_mut().unwrap();
+        info.api = Some(api.into());
+        info.notice = Some("The server restarts tonight at 22:00.".into());
+        press(&mut launcher, "Home", "home-before");
+        assert!(launcher.at_home());
+        let said = |said| Message::Home(home::Message::Said(api.into(), said));
+        let _ = launcher.update(said(home::tests::full()));
+        look_at(&mut launcher, "home", "");
+        for shown in ["12 players online", "Gem Day", "Snowfest", "Lunar New Year"] {
+            assert!(sees(&launcher, shown), "{shown}");
+        }
+        assert!(!sees(&launcher, "A Sale") && !sees(&launcher, "Later Day"));
+        // The fullest that the tabs get.
+        launcher.newer = Some("2026.12.31".into());
+        launcher.mods.newer.insert("a".into(), mods::tests::a_newer());
+        let _ = launcher.update(said(home::tests::bad()));
+        look_at(&mut launcher, "home-full", "");
+        launcher.home.open = false;
+        look_at(&mut launcher, "play-newer", "");
+        launcher.home.open = true;
+        (launcher.newer, launcher.files) = (None, Files::Ready);
+        for event in iced_test::simulator::tap_key(Named::Enter, None) {
+            if let iced::Event::Keyboard(event) = event {
+                let _ = launcher.key(&event);
+            }
+        }
+        assert!(!launcher.signing_in && launcher.trouble.is_none(), "Enter starts no game here");
+        launcher.info.as_mut().unwrap().notice = None;
+        let _ = launcher.update(said(home::Said::default()));
+        press(&mut launcher, "Look again", "home-nothing");
+        press(&mut launcher, "Play", "home-asking");
+        assert!(!launcher.at_home());
+        press(&mut launcher, "Home", "home-again");
+        launcher.info.as_mut().unwrap().api = None;
+        assert!(!launcher.at_home() && sees(&launcher, "Sign in"), "the tab went");
     }
 
     #[test]

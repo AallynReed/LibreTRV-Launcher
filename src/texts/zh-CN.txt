@@ -580,3 +580,17 @@ get_it = 获取
 the_pack_is_gone = Mods hub 上的这个模组包没有模组。
 links_do_not_open = Windows 无法用启动器打开 libretrv: 链接：{error}。
 links_could_not_be_removed = 启动器无法停止打开 libretrv: 链接：{error}。
+
+[home]
+home = 主页
+players_online = {count} 名玩家在线
+todays_bonus = 今日加成
+on_now = 正在进行
+next_event = 下一个活动
+starts = {at}开始
+ends = {at}结束
+contest_winners = 竞赛获胜者
+ended = {at}已结束
+news = 消息
+nothing_to_show = 服务器目前没有可显示的内容。
+look_again = 重新查看

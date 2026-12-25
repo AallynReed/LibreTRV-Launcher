@@ -580,3 +580,17 @@ get_it = Получить
 the_pack_is_gone = В Mods hub нет модов из этой сборки.
 links_do_not_open = Windows не открывает ссылки libretrv: лаунчером: {error}.
 links_could_not_be_removed = Лаунчер не смог перестать открывать ссылки libretrv: {error}.
+
+[home]
+home = Главная
+players_online = {count} игрок в сети|{count} игрока в сети|{count} игроков в сети
+todays_bonus = Бонус сегодня
+on_now = Сейчас
+next_event = Следующее событие
+starts = Начнётся {at}
+ends = Закончится {at}
+contest_winners = Победители состязаний
+ended = Окончание: {at}
+news = Новости
+nothing_to_show = Серверу сейчас нечего здесь показать.
+look_again = Проверить снова

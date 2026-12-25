@@ -1133,6 +1133,10 @@ impl Host for Window {
 pub mod tests {
     use super::*;
 
+    pub fn a_newer() -> Newer {
+        Newer { hub: None }
+    }
+
     #[test]
     fn both_sites_read_the_same() {
         let hub = json!({ "ref": "me/hat", "name": "Hat", "downloads": 7, "needs_update": true });
