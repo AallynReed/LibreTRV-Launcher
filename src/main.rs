@@ -22,6 +22,7 @@ mod scene;
 mod seasons;
 mod server;
 mod settings;
+mod share;
 mod shots;
 mod uninstall;
 mod update;

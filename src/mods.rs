@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError, mpsc};
 use std::time::{Duration, SystemTime};
@@ -16,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::app::{self, work};
 use crate::profiles::{self, Profile};
+use crate::share::{self, Share};
 use crate::{assign, files, look};
 
 const ANSWER_WITHIN: Duration = Duration::from_secs(400);
@@ -155,6 +157,7 @@ pub enum Message {
     SaveProfile,
     Profile(String),
     DeleteProfile(String),
+    Share(share::Message),
     Get(String),
     GetPack(String, Option<String>),
 
@@ -175,6 +178,7 @@ pub struct Mods {
     pub newer: HashMap<String, Newer>,
     pub profiles: Vec<Profile>,
     pub naming: String,
+    pub share: Option<Share>,
     pub sort: Sort,
     /// The category that is shown of the page, all without one.
     pub category: Option<String>,
@@ -206,6 +210,7 @@ impl Mods {
             newer: HashMap::new(),
             profiles: Vec::new(),
             naming: String::new(),
+            share: None,
             sort: Sort::Name,
             category: None,
             site_sort: "",
@@ -237,6 +242,10 @@ impl Mods {
             Task::none()
         };
         Task::batch([self.read(), found])
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
     }
 
     fn read(&self) -> Task<app::Message> {
@@ -276,7 +285,7 @@ impl Mods {
         let (on, off) = self.to_switch(&profile);
         let has = self.has(&profile);
         let gone: Vec<String> = profile.mods.difference(&has).cloned().collect();
-        self.change(ALL.into(), move |folder| {
+        self.change_all(move |folder| {
             // Off first: two mods may change the same files.
             let off = turn(folder, &off, false);
             turn(folder, &on, true).and(off)?;
@@ -357,12 +366,20 @@ impl Mods {
         if paths.is_empty() || !self.doing.is_empty() {
             return Task::none();
         }
-        self.change(ALL.into(), move |folder| turn(folder, &paths, on).map(|()| None))
+        self.change_all(move |folder| turn(folder, &paths, on).map(|()| None))
     }
 
     fn locked(&self) -> Vec<PathBuf> {
         let locked = self.mine.iter().flatten().filter(|entry| entry.locked);
         locked.map(|entry| PathBuf::from(&entry.path)).collect()
+    }
+
+    /// Runs `job`, which may change any mod.
+    pub fn change_all(
+        &mut self,
+        job: impl FnOnce(&Path) -> Result<Option<String>, String> + Send + 'static,
+    ) -> Task<app::Message> {
+        self.change(ALL.into(), job)
     }
 
     /// Runs `job` for `key` unless it already runs.
@@ -378,7 +395,12 @@ impl Mods {
             return Task::none();
         }
         let folder = self.folder.clone();
-        work(move || app::Message::Mods(Message::Changed(key, job(&folder))))
+        work(move || {
+            // Without an answer the mods would stay as being worked on.
+            let done = catch_unwind(AssertUnwindSafe(|| job(&folder)));
+            let done = done.unwrap_or_else(|_| Err("That stopped halfway.".into()));
+            app::Message::Mods(Message::Changed(key, done))
+        })
     }
 
     fn update_one(&mut self, path: String) -> Task<app::Message> {
@@ -489,6 +511,7 @@ impl Mods {
                 let left = profiles::delete(&self.folder, &name);
                 return self.update(Message::Profiles(left));
             }
+            Message::Share(message) => return share::update(self, message),
             Message::Get(id) => {
                 let (site, locked) = (self.page, self.locked());
                 return self.change(id.clone(), move |folder| match site {
@@ -622,7 +645,7 @@ pub fn remove(folder: &Path, file: &Path) -> Result<(), String> {
     told(&call("delete_mod", vec![json!(folder), json!(file)]))
 }
 
-fn mine(folder: &Path) -> Result<Vec<Mine>, String> {
+pub fn mine(folder: &Path) -> Result<Vec<Mine>, String> {
     let answer = call("get_installed_mods", vec![json!(folder), json!(false), json!(false)]);
     told(&answer)?;
     let list = btt_core::paths::get_cache_root().join("installed_mods.json");

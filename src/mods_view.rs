@@ -11,7 +11,7 @@ use crate::look::{self, strong, words};
 use crate::mods::{Found, Message as Do, Mine, Mods, Page, Sort};
 use crate::play;
 use crate::view::{Part, hint, link, plain, steady, tab};
-use crate::{account_view, assign};
+use crate::{account_view, assign, share};
 
 pub fn view(app: &Launcher) -> Part<'_> {
     let mods = &app.mods;
@@ -25,6 +25,9 @@ pub fn view(app: &Launcher) -> Part<'_> {
     if app.shares_mods() {
         let trouble = mods.trouble.as_ref().map(|why| words(why.as_str(), 14.0, look::BAD));
         return column![].push(whose(app)).push(trouble).push(shared(app)).padding([16, 28]).into();
+    }
+    if let Some(share) = &mods.share {
+        return column![].push(whose(app)).push(share::view(mods, share)).padding([16, 28]).into();
     }
     let body: Part = match mods.page {
         Page::Mine => mine(mods, !app.accounts().is_empty()),
@@ -112,7 +115,8 @@ fn head(mods: &Mods) -> Part<'_> {
             let all = mods.doing.is_empty().then_some(Message::Mods(Do::UpdateAll));
             let all = (mods.newer.len() > 1).then(|| plain("Update all", all));
             let add = plain("Add files", Some(Message::PickFiles));
-            Some(row![].push(all).push(add).spacing(10).into())
+            let share = plain("Share", Some(Message::Mods(Do::Share(share::Message::Open))));
+            Some(row![].push(all).push(share).push(add).spacing(10).into())
         }
         _ => {
             let field = text_input("Search by name or author", &mods.typed)
@@ -399,7 +403,7 @@ fn thousands(number: i64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use iced::Size;
 
     use super::*;
@@ -409,7 +413,7 @@ mod tests {
     use crate::{settings, view as window};
 
     /// Draws the window as it is at its least and with large text, in dark and in light.
-    fn draw(launcher: &mut Launcher, name: &str) {
+    pub fn draw(launcher: &mut Launcher, name: &str) {
         let sizes = [("least", Size::new(820.0, 580.0)), ("large-text", Size::new(820.0, 512.0))];
         for (shade, word) in [(settings::Shade::Dark, "dark"), (settings::Shade::Light, "light")] {
             let _ = launcher.update(Message::Shade(shade));

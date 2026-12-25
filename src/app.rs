@@ -24,7 +24,7 @@ use crate::seasons::{self, Pick, Season};
 use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings, Shade, TextSize};
 use crate::shots::{self, Shots};
-use crate::{VERSION, apart, kept, keys, look, moving, one, pc, update, view};
+use crate::{VERSION, apart, kept, keys, look, moving, one, pc, share, update, view};
 
 /// A sign-in is good for 12 hours on the server; the launcher asks again a little before.
 const SIGN_IN_LASTS: Duration = Duration::from_secs(11 * 3600);
@@ -1776,6 +1776,9 @@ impl Launcher {
             Named::Tab => return keys::step(modifiers.shift(), self.settings_open),
             Named::Escape if self.account.open && !self.settings_open => {
                 return self.account_page(account::Message::Fold);
+            }
+            Named::Escape if !self.settings_open && self.mods_open && self.mods.share.is_some() => {
+                return share::update(&mut self.mods, share::Message::Close);
             }
             Named::Escape => self.close_settings(),
             Named::Enter
