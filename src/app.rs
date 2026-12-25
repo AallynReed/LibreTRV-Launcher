@@ -18,7 +18,7 @@ use crate::files::{self, FileList, Progress};
 use crate::play::{self, Game, Refused, SignedIn};
 use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings};
-use crate::{kept, look, view};
+use crate::{kept, look, update, view};
 
 /// A sign-in is good for 12 hours on the server; the launcher asks again a little before.
 const SIGN_IN_LASTS: Duration = Duration::from_secs(11 * 3600);
@@ -63,6 +63,7 @@ pub enum Message {
     Key(keyboard::Event),
 
     Server(Result<Box<ServerInfo>, String>),
+    Updated(Box<ServerInfo>, Result<Option<PathBuf>, String>),
     Banners(Vec<Handle>),
     NextBanner,
     Checked(Result<(Arc<FileList>, Lacks), String>),
@@ -109,6 +110,8 @@ pub struct Launcher {
     pub typed_server: String,
     pub info: Option<ServerInfo>,
     pub asking: bool,
+    /// Looking for a newer launcher, or fetching it.
+    pub updating: bool,
     /// The banner's pictures, the one shown first.
     pub banners: VecDeque<Handle>,
     pub files: Files,
@@ -129,6 +132,7 @@ impl Launcher {
     fn boot() -> (Self, Task<Message>) {
         let own = settings::own_folder();
         play::sweep(&own);
+        update::sweep();
         let settings = Settings::load(&own);
         let mut launcher = Self {
             agent: server::agent(),
@@ -136,6 +140,7 @@ impl Launcher {
             typed_server: String::new(),
             info: None,
             asking: false,
+            updating: false,
             banners: VecDeque::new(),
             files: Files::Unknown,
             progress: Arc::default(),
@@ -353,7 +358,7 @@ impl Launcher {
 
     /// The main button, whatever it says.
     fn main(&mut self) -> Task<Message> {
-        if self.asking || self.signing_in || self.game.is_some() {
+        if self.asking || self.updating || self.signing_in || self.game.is_some() {
             return Task::none();
         }
         if self.info.is_none() {
@@ -422,6 +427,7 @@ impl Launcher {
             Message::Tick => return self.tick(),
             Message::Key(event) => return self.key(&event),
             Message::Server(answer) => return self.server_answered(answer),
+            Message::Updated(info, done) => return self.updated(*info, done),
             Message::Banners(pictures) => self.banners = pictures.into(),
             Message::NextBanner => self.banners.rotate_left(1.min(self.banners.len())),
             Message::Checked(Ok((_, lacks))) if lacks.files == 0 => self.files = Files::Ready,
@@ -470,6 +476,36 @@ impl Launcher {
             self.settings.server.clone_from(&self.server);
             self.save();
         }
+        let Some(base) = info.files.clone() else {
+            return self.enter(info);
+        };
+        self.updating = true;
+        let agent = self.agent.clone();
+        work(move || Message::Updated(Box::new(info), update::run(&agent, &base)))
+    }
+
+    /// Goes on in the new launcher when there is one, before anything else has begun.
+    fn updated(
+        &mut self,
+        info: ServerInfo,
+        done: Result<Option<PathBuf>, String>,
+    ) -> Task<Message> {
+        self.updating = false;
+        match done {
+            Ok(Some(exe)) => match update::start(&exe) {
+                Ok(()) => return iced::exit(),
+                Err(error) => {
+                    let why = format!("The updated launcher did not start: {error}.");
+                    self.trouble = Some((Place::Server, why));
+                }
+            },
+            Ok(None) => {}
+            Err(why) => self.trouble = Some((Place::Server, why)),
+        }
+        self.enter(info)
+    }
+
+    fn enter(&mut self, info: ServerInfo) -> Task<Message> {
         let (agent, url) = (self.agent.clone(), info.banner.clone());
         let banner = url.map(|url| {
             work(move || {

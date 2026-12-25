@@ -73,6 +73,20 @@ pub fn list(agent: &Agent, base: &str, build: &str) -> Result<FileList, String> 
     checked(list, build)
 }
 
+/// The newest launcher that the server hands out and its version, none when it has no list of one.
+pub fn launcher(agent: &Agent, base: &str) -> Option<(String, FileEntry)> {
+    let bytes = server::get(agent, &format!("{base}/builds/launcher.json"), LIST_MAX).ok()?;
+    let list: FileList = serde_json::from_slice(&bytes).ok()?;
+    let version = list.build.clone();
+    let file = checked(list, &version).ok()?.files.pop()?;
+    Some((version, file))
+}
+
+/// Fetches `file` to `to`.
+pub fn one(agent: &Agent, base: &str, file: &FileEntry, to: &Path) -> Result<(), String> {
+    download(agent, base, file, to, &Progress::default())
+}
+
 fn checked(list: FileList, build: &str) -> Result<FileList, String> {
     let hash = |text: &str| {
         text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))

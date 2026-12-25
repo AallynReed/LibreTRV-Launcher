@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::server;
 
 /// The file beside the launcher that holds the server's address, handed out with it.
-const SERVER_FILE: &str = "server.txt";
+pub const SERVER_FILE: &str = "server.txt";
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

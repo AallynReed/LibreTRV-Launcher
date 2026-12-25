@@ -10,6 +10,8 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 
 - The game goes to a folder of its own, `%LOCALAPPDATA%\LibreTRV\Game`, or the one you choose in Settings. The launcher refuses the folders of Glyph and Steam, so it never touches an official install.
 - Each file is checked against the server's list before it is used. "Check every file" in Settings repairs a damaged install.
+- The first start puts the launcher in `%LOCALAPPDATA%\LibreTRV`, with shortcuts on the desktop and in the Start menu. It needs no admin rights. To remove it, delete that folder and the shortcuts.
+- It keeps itself up to date from the server that it opens, at each start.
 - Your password is never saved. "Keep me signed in" keeps a token from the server in Windows' Credential Manager, and "Sign out" removes it.
 
 ## Which server it opens
@@ -31,6 +33,7 @@ Every address has to be `https://`, except on your own PC.
 | `POST <login>/launcher/resume` | A new ticket for that token |
 | `POST <login>/launcher/signout` | Forgets the token |
 | `GET <files>/builds/<build>.json` | The build's files: path, size and SHA-256 |
+| `GET <files>/builds/launcher.json` | Optional: the newest launcher as a list of one file, its version as the build |
 | `GET <files>/objects/<first 2 digits>/<SHA-256>` | One file; it takes ranges, so a stopped download goes on where it was |
 
 LibreTRV's `trvd` answers the first four, and its `trv-cdn` makes the files of the last two.

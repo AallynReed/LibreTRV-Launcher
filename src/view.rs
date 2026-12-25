@@ -162,6 +162,9 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
     if app.asking {
         return ("Play", false, "Asking the server.".into());
     }
+    if app.updating {
+        return ("Play", false, "Getting the launcher up to date.".into());
+    }
     if app.info.is_none() {
         return ("Try again", true, String::new());
     }

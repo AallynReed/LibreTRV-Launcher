@@ -1535,7 +1535,7 @@ dependencies = [
 
 [[package]]
 name = "libretrv-launcher"
-version = "2026.12.2-alpha"
+version = "2026.12.3-alpha"
 dependencies = [
  "iced",
  "image",
