@@ -222,6 +222,9 @@ pub fn tab(shown: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
             button::Status::Hovered | button::Status::Pressed => {
                 pressed(Color::TRANSPARENT, c.ink, edge(c.line, 1.0))
             }
+            button::Status::Disabled => {
+                pressed(Color::TRANSPARENT, c.edge, edge(Color::TRANSPARENT, 1.0))
+            }
             _ => pressed(Color::TRANSPARENT, c.ink_2, edge(Color::TRANSPARENT, 1.0)),
         }
     }

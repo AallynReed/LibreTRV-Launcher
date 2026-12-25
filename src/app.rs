@@ -1,7 +1,8 @@
 //! What the launcher knows and does. Everything slow runs on a thread of its own and comes back
 //! as a message; `view` draws the state.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -16,15 +17,17 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::account;
 use crate::assign::{self, Assign, Whose};
+use crate::discord::{self, Discord};
 use crate::files::{self, FileList, Progress};
 use crate::log::{self, Log};
 use crate::mods::{self, Mods};
 use crate::play::{self, Game, Refused, SignedIn};
+use crate::rules::{self, Broken};
 use crate::seasons::{self, Pick, Season};
 use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings, Shade, TextSize};
 use crate::shots::{self, Shots};
-use crate::{VERSION, apart, kept, keys, look, moving, one, pc, update, view};
+use crate::{VERSION, apart, kept, keys, look, moving, one, pc, share, update, view};
 
 /// A sign-in is good for 12 hours on the server; the launcher asks again a little before.
 const SIGN_IN_LASTS: Duration = Duration::from_secs(11 * 3600);
@@ -90,6 +93,9 @@ pub enum Message {
     ServerTyped(String),
     Connect,
     LeaveServer,
+    /// Opens the server at this address.
+    OpenServer(String),
+    AddServer(bool),
     NameTyped(String),
     PasswordTyped(String),
     CodeTyped(String),
@@ -105,7 +111,7 @@ pub enum Message {
     /// Starts the game of an account without any mods, once.
     PlayBare(String),
     /// The In-Game Name of the account with this login name.
-    Shown(String, Option<String>),
+    Shown(String, String, Option<String>),
     ShowAccounts,
     Called,
     Main,
@@ -115,6 +121,7 @@ pub enum Message {
     /// Whether the account starts with the others that are picked.
     Together(String, bool),
     PlayTogether,
+    Discord(bool),
     Arrange,
     Arranged(Result<(), String>),
     Shots(shots::Message),
@@ -164,11 +171,13 @@ pub enum Message {
     UpdateLauncher,
     LauncherUpdated(Result<Option<PathBuf>, String>),
     Updated(Box<ServerInfo>, Result<Option<PathBuf>, String>),
-    Banners(Vec<Handle>),
+    Banners(String, Vec<Handle>),
     NextBanner,
     Checked(Result<(Arc<FileList>, Lacks), String>),
     Fetched(Result<(), String>),
     SignedIn(Result<Box<SignedIn>, Refused>),
+    /// What of the mods in the folder broke a rule of the server, before the account's game starts.
+    ModsChecked(Box<SignedIn>, PathBuf, Result<(Vec<Broken>, Option<String>), String>),
     Folder(Option<PathBuf>),
     /// Moves the game to the folder asked about, or uses that folder without the game.
     MoveTo(bool),
@@ -219,6 +228,14 @@ struct Session {
     since: Instant,
 }
 
+/// What goes on at a server while another one is open.
+#[derive(Default)]
+struct Away {
+    info: Option<ServerInfo>,
+    games: Vec<Game>,
+    passing: Vec<Session>,
+}
+
 pub struct Launcher {
     agent: Agent,
     own: PathBuf,
@@ -236,6 +253,10 @@ pub struct Launcher {
     pub light: bool,
     pub server: Option<String>,
     pub typed_server: String,
+    /// The window asks for the address of one more server.
+    pub adding_server: bool,
+    /// The servers that are not open, by address.
+    away: BTreeMap<String, Away>,
     pub info: Option<ServerInfo>,
     pub asking: bool,
     /// Looking for a newer launcher, or fetching it.
@@ -261,6 +282,8 @@ pub struct Launcher {
     /// What the server said when it asked.
     pub code_ask: String,
     pub signing_in: bool,
+    /// The mods are being checked against the server's rules, before a game starts.
+    pub checking_mods: bool,
     passing: Vec<Session>,
     /// The account whose kept sign-in is being used right now.
     pub resuming: Option<String>,
@@ -269,6 +292,7 @@ pub struct Launcher {
     /// Starts the game as soon as the sign-in is there.
     then_play: bool,
     pub games: Vec<Game>,
+    discord: Discord,
     /// The account whose game crashed last.
     pub crashed: Option<String>,
     /// The next start has no mods.
@@ -328,6 +352,16 @@ impl Launcher {
     }
 
     fn plain(own: PathBuf, settings: Settings) -> Self {
+        let server = settings.server();
+        let mut games = Vec::new();
+        let mut away: BTreeMap<String, Away> = BTreeMap::new();
+        for (address, game) in play::running(&own) {
+            if address.is_empty() || Some(&address) == server.as_ref() {
+                games.push(game);
+            } else {
+                away.entry(address).or_default().games.push(game);
+            }
+        }
         Self {
             theme: look::theme(&look::DARK),
             windows_light: false,
@@ -337,8 +371,10 @@ impl Launcher {
             season: None,
             light: false,
             agent: server::agent(),
-            server: settings.server(),
+            server,
             typed_server: String::new(),
+            adding_server: false,
+            away,
             info: None,
             asking: false,
             updating: false,
@@ -355,11 +391,13 @@ impl Launcher {
             asks_code: None,
             code_ask: String::new(),
             signing_in: false,
+            checking_mods: false,
             passing: Vec::new(),
             resuming: None,
             adding: false,
             then_play: false,
-            games: play::running(&own),
+            discord: Discord::default(),
+            games,
             crashed: None,
             bare: false,
             pace: VecDeque::new(),
@@ -398,7 +436,7 @@ impl Launcher {
         let watch = Subscription::run(|| ticks(10_000)).map(|()| Message::Watch);
         let ticks = if self.busy() {
             Subscription::run(|| ticks(100)).map(|()| Message::Tick)
-        } else if !self.games.is_empty() {
+        } else if !self.games.is_empty() || self.away.values().any(|away| !away.games.is_empty()) {
             Subscription::run(|| ticks(1000)).map(|()| Message::Tick)
         } else {
             Subscription::none()
@@ -479,6 +517,8 @@ impl Launcher {
             Some(name) => apart::folder(&folder, name),
             None => folder,
         };
+        self.mods.rules =
+            self.info.as_ref().map_or_else(Arc::default, |info| Arc::clone(&info.banned_mods.all));
         self.mods.open(folder)
     }
 
@@ -684,13 +724,16 @@ impl Launcher {
     }
 
     fn fetch_banner(&self, info: &ServerInfo) -> Task<Message> {
-        let agent = self.agent.clone();
+        let (agent, server) = (self.agent.clone(), self.server.clone().unwrap_or_default());
         let Some(url) = info.banner.clone() else {
-            return Task::done(Message::Banners(Vec::new()));
+            return Task::done(Message::Banners(server, Vec::new()));
         };
         work(move || {
             let pictures = server::pictures(&agent, &url);
-            Message::Banners(pictures.iter().filter_map(|bytes| look::picture(bytes)).collect())
+            Message::Banners(
+                server,
+                pictures.iter().filter_map(|bytes| look::picture(bytes)).collect(),
+            )
         })
     }
 
@@ -720,7 +763,7 @@ impl Launcher {
             return self.fail(Place::Files, why.into());
         };
         let build = info.build.clone();
-        let (free, default) = (self.games.is_empty(), self.settings.default_folder(&self.own));
+        let (free, default) = (self.games.is_empty(), self.settings.is_default(&self.own, &folder));
         self.progress = Arc::default();
         self.files = Files::Checking;
         let (agent, progress) = (self.agent.clone(), Arc::clone(&self.progress));
@@ -969,7 +1012,7 @@ impl Launcher {
             work(move || {
                 let token = kept::load(&server, &name);
                 let signed = token.and_then(|token| play::resume(&agent, &info, &token).ok());
-                Message::Shown(name, signed.and_then(|signed| signed.shown))
+                Message::Shown(server, name, signed.and_then(|signed| signed.shown))
             })
         }))
     }
@@ -1017,15 +1060,65 @@ impl Launcher {
         let Some(info) = &self.info else {
             return Task::none();
         };
+        let rules = Arc::clone(&info.banned_mods.all);
         let bare = std::mem::take(&mut self.bare);
         let folder = if bare { apart::bare(&self.folder()) } else { self.folder_of(&signed.name) };
-        let started = folder.and_then(|folder| play::start(&folder, &self.own, info, signed));
-        match started {
+        let folder = match folder {
+            Ok(folder) => folder,
+            Err(why) => return self.fail(Place::Files, why),
+        };
+        if bare || rules.is_empty() {
+            return self.launch(&folder, signed);
+        }
+        // Nothing else signs in or starts meanwhile.
+        self.signing_in = true;
+        self.checking_mods = true;
+        self.resuming = Some(signed.name.clone());
+        let signed = Box::new(signed.clone());
+        work(move || {
+            let checked = catch_unwind(AssertUnwindSafe(|| rules::enforce(&rules, &folder)));
+            let checked = checked.unwrap_or_else(|_| Err("The mods could not be checked.".into()));
+            Message::ModsChecked(signed, folder, checked)
+        })
+    }
+
+    fn mods_checked(
+        &mut self,
+        signed: &SignedIn,
+        folder: &std::path::Path,
+        checked: Result<(Vec<Broken>, Option<String>), String>,
+    ) -> Task<Message> {
+        self.signing_in = false;
+        self.checking_mods = false;
+        self.resuming = None;
+        let (broken, unread) = match checked {
+            Ok(checked) => checked,
+            Err(why) => return self.fail(Place::Files, why),
+        };
+        if let Some(why) = unread {
+            self.say(&format!("Not every rule about mods was checked. {why}"));
+        }
+        if !broken.is_empty() {
+            let server = self.info.as_ref().map_or("The server", |info| &info.name);
+            let why = rules::told(server, &broken);
+            return self.fail(Place::Files, why);
+        }
+        if !matches!(self.files, Files::Ready) || self.plays(&signed.name) {
+            return Task::none();
+        }
+        self.launch(folder, signed)
+    }
+
+    fn launch(&mut self, folder: &std::path::Path, signed: &SignedIn) -> Task<Message> {
+        let Some(info) = &self.info else {
+            return Task::none();
+        };
+        match play::start(folder, &self.own, info, signed) {
             Ok(game) => {
                 self.trouble = None;
                 self.crashed = None;
                 self.games.push(game);
-                play::remember(&self.own, &self.games);
+                self.remember();
                 self.say("A game started.");
                 if self.accounts().len() > 1 {
                     return Task::none();
@@ -1115,11 +1208,12 @@ impl Launcher {
         }
     }
 
-    fn update(&mut self, message: Message) -> Task<Message> {
+    pub fn update(&mut self, message: Message) -> Task<Message> {
         let before = (self.trouble.clone(), self.mods.trouble.clone(), self.shots.trouble.clone());
         let theme = self.info.as_ref().and_then(|info| info.theme.clone());
         let task = self.act(message);
         let task = Task::batch([task, self.play_next()]);
+        self.discord.show(self.status());
         let named = self.info.as_ref().and_then(|info| info.theme.clone());
         if named != theme {
             self.paint();
@@ -1134,6 +1228,81 @@ impl Launcher {
             self.log.error(why, &self.login_names());
         }
         task
+    }
+
+    /// What Discord is to show: nothing unless the player wants it and a game runs.
+    fn status(&self) -> Option<discord::Status> {
+        let here = std::iter::once((&self.info, &self.games));
+        let away = self.away.values().map(|away| (&away.info, &away.games));
+        let mut playing = here.chain(away).filter(|(_, games)| !games.is_empty());
+        playing.find_map(|(info, _)| {
+            let info = info.as_ref().filter(|_| self.settings.discord)?;
+            let app = info.discord_app.clone()?;
+            Some(discord::Status { app, server: info.name.clone() })
+        })
+    }
+
+    /// Writes down every game that runs.
+    fn remember(&self) {
+        let here = self.server.as_deref().unwrap_or_default();
+        let away = self
+            .away
+            .iter()
+            .flat_map(|(server, away)| away.games.iter().map(move |game| (server.as_str(), game)));
+        play::remember(&self.own, self.games.iter().map(|game| (here, game)).chain(away));
+    }
+
+    /// Whether another server can be opened: nothing is under way at this one but its games.
+    pub fn may_switch(&self) -> bool {
+        !self.busy()
+            && !self.asking
+            && !self.updating
+            && !self.signing_in
+            && !self.parting
+            && self.queue.is_empty()
+            && !self.mods.busy()
+            && !self.account.is_ending()
+            && !self.assign.as_ref().is_some_and(|asked| asked.working)
+    }
+
+    /// Leaves the server that is open, its games running, and goes to `server`; none asks for an
+    /// address.
+    fn go_to(&mut self, server: Option<String>) -> Task<Message> {
+        self.account.leave(&self.agent, self.info.as_ref());
+        self.account.hide();
+        let left = Away {
+            info: self.info.take(),
+            games: std::mem::take(&mut self.games),
+            passing: std::mem::take(&mut self.passing),
+        };
+        if let Some(address) = self.server.take()
+            && !(left.games.is_empty() && left.passing.is_empty())
+        {
+            self.away.insert(address, left);
+        }
+        if let Some(back) = server.as_ref().and_then(|server| self.away.remove(server)) {
+            (self.games, self.passing) = (back.games, back.passing);
+        }
+        self.end_code();
+        self.name.clear();
+        self.banners.clear();
+        self.revealed.clear();
+        self.mods.leave();
+        (self.mods_open, self.shots.open, self.adding) = (false, false, false);
+        (self.newer, self.trouble, self.crashed) = (None, None, None);
+        (self.mods_of, self.assign) = (None, None);
+        (self.then_play, self.then_arrange, self.bare) = (false, false, false);
+        self.files = Files::Unknown;
+        self.close_settings();
+        self.server = server;
+        self.ask_server()
+    }
+
+    fn open_server(&mut self, address: &str) -> Task<Message> {
+        self.adding_server = false;
+        self.settings.open_server(address);
+        self.save();
+        self.go_to(Some(address.to_owned()))
     }
 
     /// Every login name that the launcher knows, to keep them out of the log.
@@ -1190,12 +1359,35 @@ impl Launcher {
             Message::ServerTyped(typed) => self.typed_server = typed,
             Message::Connect => match server::address(&self.typed_server) {
                 Ok(address) => {
+                    let known = self.settings.servers();
+                    if let Some(known) = known.iter().find(|one| one.eq_ignore_ascii_case(&address))
+                    {
+                        return self.open_server(known);
+                    }
                     self.server = Some(address);
                     return self.ask_server();
                 }
                 Err(why) => return self.fail(Place::Server, why),
             },
             Message::LeaveServer => return self.leave_server(),
+            Message::OpenServer(address) => {
+                if self.may_switch() && self.server.as_ref() != Some(&address) {
+                    return self.open_server(&address);
+                }
+            }
+            Message::AddServer(true) => {
+                if self.may_switch() {
+                    self.adding_server = true;
+                    self.typed_server.clear();
+                    return self.go_to(None);
+                }
+            }
+            Message::AddServer(false) => {
+                if self.may_switch() {
+                    self.adding_server = false;
+                    return self.go_to(self.settings.server());
+                }
+            }
             Message::NameTyped(typed) => {
                 self.name_hidden &= !typed.is_empty();
                 self.name = typed;
@@ -1206,9 +1398,8 @@ impl Launcher {
                     self.revealed.insert(name);
                 }
             }
-            Message::Shown(name, shown) => {
+            Message::Shown(server, name, shown) => {
                 if shown.is_some() {
-                    let server = self.server.clone().unwrap_or_default();
                     self.settings.set_shown(&server, &name, shown);
                     self.save();
                 }
@@ -1220,6 +1411,10 @@ impl Launcher {
             Message::CodeTyped(typed) => self.code = typed,
             Message::MailAgain => return self.mail_again(),
             Message::SignIn => return self.sign_in(),
+            Message::Discord(on) => {
+                self.settings.discord = on;
+                self.save();
+            }
             Message::Keep(keep) => {
                 self.settings.keep = keep;
                 self.save();
@@ -1453,7 +1648,11 @@ impl Launcher {
                 }
             }
             Message::Updated(info, done) => return self.updated(*info, done),
-            Message::Banners(pictures) => self.banners = pictures.into(),
+            Message::Banners(server, pictures) => {
+                if self.server.as_ref() == Some(&server) {
+                    self.banners = pictures.into();
+                }
+            }
             Message::NextBanner => self.banners.rotate_left(1.min(self.banners.len())),
             Message::Checked(Ok((list, _)))
                 if self.info.as_ref().is_some_and(|info| info.build != list.build) =>
@@ -1489,6 +1688,9 @@ impl Launcher {
                 return check;
             }
             Message::SignedIn(answer) => return self.sign_in_answered(answer),
+            Message::ModsChecked(signed, folder, checked) => {
+                return self.mods_checked(&signed, &folder, checked);
+            }
             Message::Folder(None) => {}
             Message::Folder(Some(folder)) => {
                 // A server that hands out no files plays from a game that is there.
@@ -1497,6 +1699,10 @@ impl Launcher {
                     && hands_out
                 {
                     return self.fail(Place::Files, why);
+                }
+                if self.settings.is_taken(&self.own, &folder) {
+                    let why = "Another server's game is there. Choose a folder of its own.";
+                    return self.fail(Place::Files, why.into());
                 }
                 let from = self.folder();
                 if moving::has_game(&from) && !moving::has_game(&folder) {
@@ -1528,7 +1734,7 @@ impl Launcher {
     }
 
     fn take_folder(&mut self, folder: PathBuf) -> Task<Message> {
-        self.settings.folder = Some(folder);
+        self.settings.set_folder(folder);
         self.trouble = None;
         self.save();
         self.check(false)
@@ -1559,7 +1765,10 @@ impl Launcher {
             }
         };
         self.say("The game moved to another folder.");
-        self.settings.folder = Some(to.clone());
+        if let Err(why) = mods::moved(&from, &to) {
+            self.mods.trouble = Some(why);
+        }
+        self.settings.set_folder(to.clone());
         // The old game goes only once the new place is written down.
         let old = match self.settings.save(&self.own) {
             Ok(()) if old_there => work(move || Message::OldGone(moving::remove_old(&from, &to))),
@@ -1599,21 +1808,27 @@ impl Launcher {
             Ok(info) => *info,
             Err(why) => {
                 self.trouble = Some((Place::Server, why));
-                if self.settings.server().is_some() {
+                if self.settings.server().is_some() && !self.adding_server {
                     return Task::none();
                 }
                 self.server = None;
                 return operation::focus("server");
             }
         };
-        if self.settings.server().is_none() {
+        if self.settings.servers().is_empty() {
             self.settings.server.clone_from(&self.server);
+        }
+        if let Some(server) = self.server.clone() {
+            self.adding_server = false;
+            self.settings.open_server(&server);
+            self.settings.names.insert(server, look::short(&info.name, 40));
             self.save();
         }
         let Some(base) = info.files.clone() else {
             return self.enter(info);
         };
-        if update::just_updated() {
+        // A new launcher would not know the sign-ins that are not kept, so its button waits for a press.
+        if update::just_updated() || !self.away.is_empty() || !self.passing.is_empty() {
             return self.enter(info);
         }
         self.updating = true;
@@ -1653,6 +1868,10 @@ impl Launcher {
     fn enter(&mut self, info: ServerInfo) -> Task<Message> {
         let banner = self.fetch_banner(&info);
         self.say(&format!("{} plays build {}.", info.name, info.build));
+        if info.banned_mods.ignored > 0 {
+            let count = info.banned_mods.ignored;
+            self.say(&format!("{count} of the server's rules about mods cannot be read."));
+        }
         self.info = Some(info);
         let (server, name) = (self.server.clone().unwrap_or_default(), self.settings.name.clone());
         if kept::adopt(&server, &name) {
@@ -1663,20 +1882,28 @@ impl Launcher {
         Task::batch([banner, self.check(false), self.ask_shown(), operation::focus(first)])
     }
 
-    /// Forgets the typed server and its sign-in, and asks for another.
+    /// Forgets the typed or added server and its sign-ins, and goes to another.
     fn leave_server(&mut self) -> Task<Message> {
         let accounts: Vec<String> = self.accounts().into_iter().map(str::to_owned).collect();
         for name in accounts {
             self.sign_out(&name);
         }
-        self.settings.server = None;
+        if self.settings.current.is_none() {
+            self.settings.server = None;
+        } else if let Some(server) = &self.server {
+            self.settings.drop_server(server);
+        }
+        let next = self.settings.servers().into_iter().next();
+        if let Some(next) = &next {
+            self.settings.open_server(next);
+        }
         self.save();
-        self.account.leave(&self.agent, self.info.as_ref());
-        (self.server, self.info, self.newer) = (None, None, None);
-        self.banners.clear();
-        self.files = Files::Unknown;
-        self.settings_open = false;
-        operation::focus("server")
+        self.go_to(next)
+    }
+
+    /// Whether the player chose the server that is open, rather than whoever gave them the launcher.
+    pub fn may_leave(&self) -> bool {
+        self.settings.current.is_some() || self.settings.server == self.server
     }
 
     fn sign_in_answered(&mut self, answer: Result<Box<SignedIn>, Refused>) -> Task<Message> {
@@ -1743,11 +1970,19 @@ impl Launcher {
 
     fn tick(&mut self) -> Task<Message> {
         self.measure();
+        let mut gone = 0;
+        for away in self.away.values_mut() {
+            gone += away.games.extract_if(.., |game| !game.runs()).count();
+        }
+        if gone > 0 {
+            self.remember();
+            self.say("A game at another server ended.");
+        }
         let ended: Vec<Game> = self.games.extract_if(.., |game| !game.runs()).collect();
         if ended.is_empty() {
             return Task::none();
         }
-        play::remember(&self.own, &self.games);
+        self.remember();
         self.say("A game ended.");
         let soon = ended.iter().find(|game| game.age() < TOO_SOON);
         let crashed = ended.iter().find(|game| game.crashed).or(soon);
@@ -1773,6 +2008,9 @@ impl Launcher {
             Named::Tab => return keys::step(modifiers.shift(), self.settings_open),
             Named::Escape if self.account.open && !self.settings_open => {
                 return self.account_page(account::Message::Fold);
+            }
+            Named::Escape if !self.settings_open && self.mods_open && self.mods.share.is_some() => {
+                return share::update(&mut self.mods, share::Message::Close);
             }
             Named::Escape => self.close_settings(),
             Named::Enter
@@ -2137,6 +2375,205 @@ pub mod tests {
         launcher.settings.add_account(&server, "anna");
         let _ = launcher.update(Message::PlayTogether);
         assert!(launcher.games.is_empty() && launcher.queue.is_empty() && launcher.asks_name());
+    }
+
+    #[test]
+    fn mods_that_break_a_rule_are_named_before_a_game_starts() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        for name in ["anna", "bert"] {
+            signed_in(&mut launcher, name);
+        }
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let exe = launcher.folder().join(play::EXE);
+        std::fs::remove_file(&exe).unwrap();
+        std::fs::copy(system.join("System32/where.exe"), &exe).unwrap();
+        let rules = r#"[{"name": "Bright Hat", "why": "It hides players.", "path": "ui/a"}]"#;
+        launcher.info.as_mut().unwrap().banned_mods = serde_json::from_str(rules).unwrap();
+        let folder = launcher.folder();
+        let signed = || Box::new(play::signed("anna"));
+
+        launcher.queue = ["anna".to_owned(), "bert".to_owned()].into();
+        let _ = launcher.update(Message::Tick);
+        assert!(launcher.signing_in && launcher.checking_mods && launcher.games.is_empty());
+        assert_eq!(launcher.queue.len(), 1, "the next one waits");
+        press(&mut launcher, "", "rules-checking");
+        let _ = launcher.update(Message::Play("bert".into()));
+        assert!(launcher.games.is_empty());
+
+        let broken = Broken {
+            file: folder.join("mods/a.tmod"),
+            name: "Bright Hat".into(),
+            why: "It hides players.".into(),
+        };
+        let checked = Ok((vec![broken], None));
+        let _ = launcher.update(Message::ModsChecked(signed(), folder.clone(), checked));
+        assert!(launcher.games.is_empty() && launcher.queue.is_empty() && !launcher.signing_in);
+        let (_, why) = launcher.trouble.clone().unwrap();
+        assert!(why.starts_with("Example does not allow Bright Hat"), "{why}");
+        press(&mut launcher, "", "rules-broken");
+
+        let _ = launcher.update(Message::Play("anna".into()));
+        assert!(launcher.checking_mods && launcher.trouble.is_none());
+        let checked = Ok((Vec::new(), Some("The Mods hub cannot be reached.".into())));
+        let _ = launcher.update(Message::ModsChecked(signed(), folder, checked));
+        assert_eq!(launcher.games.len(), 1);
+
+        // Without mods there is nothing to check.
+        let _ = launcher.update(Message::PlayBare("bert".into()));
+        assert!(!launcher.checking_mods);
+        assert_eq!(launcher.games.len(), 2);
+    }
+
+    #[test]
+    fn discord_is_told_only_when_the_player_wants_it() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        let has = |launcher: &Launcher| {
+            let mut window = iced_test::simulator(view::view(launcher));
+            window.find("Show \"Playing on Example\" on Discord").is_ok()
+        };
+        launcher.settings_open = true;
+        assert!(!has(&launcher), "the server has no application");
+        launcher.info.as_mut().unwrap().discord_app = Some("123456789012345678".into());
+        assert!(has(&launcher) && !launcher.settings.discord);
+        launcher.games.push(Game::running("anna"));
+        let _ = launcher.update(Message::Shade(Shade::Dark));
+        assert_eq!(launcher.discord.now(), None);
+        press(&mut launcher, "Show \"Playing on Example\" on Discord", "discord-off");
+        assert_eq!(launcher.discord.now().map(|status| status.server.as_str()), Some("Example"));
+        assert!(Settings::load(own.path()).discord);
+        press(&mut launcher, "", "discord-on");
+        launcher.games.clear();
+        let _ = launcher.update(Message::Tick);
+        assert_eq!(launcher.discord.now(), None, "no game runs");
+    }
+
+    #[test]
+    fn games_of_several_servers_run_side_by_side() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        let first = launcher.server.clone().unwrap();
+        launcher.settings.server = Some(first.clone());
+        launcher.save();
+        launcher.info.as_mut().unwrap().discord_app = Some("123456789012345678".into());
+        launcher.settings.discord = true;
+        signed_in(&mut launcher, "anna");
+        launcher.games.push(Game::running("anna"));
+        let info = launcher.info.clone().unwrap();
+
+        launcher.settings_open = true;
+        let size = Size::new(1000.0, 640.0);
+        let mut window = keys::tests::Window::new(view::view(&launcher), size);
+        for _ in 0..40 {
+            window.tab(true);
+            window.tap(Named::Space);
+        }
+        let messages = std::mem::take(&mut window.messages);
+        drop(window);
+        assert!(messages.iter().any(|message| matches!(message, Message::AddServer(true))));
+        let _ = launcher.update(Message::AddServer(true));
+        assert!(launcher.server.is_none() && launcher.games.is_empty() && !launcher.settings_open);
+        press(&mut launcher, "", "servers-add");
+
+        // One that does not answer is not kept.
+        let second = format!("https://second-{}.invalid", std::process::id());
+        launcher.typed_server.clone_from(&second);
+        let _ = launcher.update(Message::Connect);
+        let _ = launcher.update(Message::Server(Err("The server cannot be reached.".into())));
+        assert!(launcher.server.is_none() && launcher.adding_server);
+        assert_eq!(launcher.settings.servers().len(), 1);
+
+        let _ = launcher.update(Message::Connect);
+        let other = ServerInfo { name: "Second".into(), files: None, discord_app: None, ..info };
+        let _ = launcher.update(Message::Server(Ok(Box::new(other.clone()))));
+        assert_eq!(launcher.settings.servers(), [first.clone(), second.clone()]);
+        assert_ne!(launcher.folder(), own.path().join("Game"));
+        assert!(launcher.accounts().is_empty() && !launcher.plays("anna"));
+        assert_eq!(launcher.discord.now().map(|status| status.server.as_str()), Some("Example"));
+        signed_in(&mut launcher, "anna");
+        assert!(!launcher.plays("anna"), "the same name at another server");
+        launcher.games.push(Game::running("anna"));
+        launcher.remember();
+        press(&mut launcher, "", "servers-second");
+        let late = Message::Banners(first.clone(), vec![Handle::from_rgba(1, 1, vec![0; 4])]);
+        let _ = launcher.update(late);
+        assert!(launcher.banners.is_empty(), "the other server's banner");
+
+        // Both are found again by the next launcher, which opens the server that was open.
+        let next = Launcher::new(own.path().to_owned());
+        assert_eq!(next.server.as_ref(), Some(&second));
+        assert_eq!((next.games.len(), next.away[&first].games.len()), (1, 1));
+        drop(next);
+
+        let _ = launcher.update(Message::OpenServer(first.clone()));
+        assert_eq!((launcher.games.len(), launcher.accounts()), (1, vec!["anna"]));
+        assert_eq!(launcher.folder(), own.path().join("Game"));
+        assert!(!launcher.may_switch(), "it asks the server first");
+        let _ = launcher.update(Message::OpenServer(second.clone()));
+        assert_eq!(launcher.server.as_ref(), Some(&first));
+
+        let _ = launcher.update(Message::Server(Err("The server cannot be reached.".into())));
+        let _ = launcher.update(Message::OpenServer(second.clone()));
+        let _ = launcher.update(Message::Server(Ok(Box::new(other))));
+        launcher.games.clear();
+        launcher.settings_open = true;
+        assert!(launcher.may_leave());
+        for (shade, name) in [(Shade::Dark, "dark"), (Shade::Light, "light")] {
+            let _ = launcher.update(Message::Shade(shade));
+            let theme = launcher.theme.clone();
+            for (open, page) in [(true, "settings"), (false, "play")] {
+                launcher.settings_open = open;
+                let mut window =
+                    keys::tests::Window::new(view::view(&launcher), Size::new(820.0, 512.0));
+                window.show("leave");
+                window.save(&theme, &format!("servers-{page}-{name}"));
+            }
+        }
+        let known = launcher.settings.clone();
+        for n in 0..4 {
+            launcher.settings.open_server(&format!("https://a-long-address-{n}.example.org"));
+        }
+        launcher.settings.current.clone_from(&known.current);
+        launcher.newer = Some("2030.01.01a".into());
+        let least = Size::new(820.0, 512.0);
+        keys::tests::Window::new(view::view(&launcher), least)
+            .save(&launcher.theme, "servers-many");
+        launcher.files = Files::Fetching;
+        keys::tests::Window::new(view::view(&launcher), least)
+            .save(&launcher.theme, "servers-busy");
+        assert!(!launcher.may_switch());
+        launcher.files = Files::Unknown;
+        launcher.settings = known;
+        let _ = launcher.update(Message::LeaveServer);
+        assert_eq!(launcher.settings.servers(), std::slice::from_ref(&first));
+        assert_eq!((launcher.server.as_ref(), launcher.games.len()), (Some(&first), 1));
+    }
+
+    #[test]
+    fn an_added_server_outlives_the_first_one() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        let first = launcher.server.clone().unwrap();
+        launcher.settings.server = Some(first.clone());
+        let second = "https://second.invalid".to_owned();
+        launcher.settings.open_server(&second);
+        launcher.settings.open_server(&first);
+        let info = ServerInfo { files: None, ..launcher.info.clone().unwrap() };
+        let _ = launcher.update(Message::LeaveServer);
+        assert_eq!(launcher.server.as_ref(), Some(&second));
+        let folder = launcher.folder();
+        assert_ne!(folder, own.path().join("Game"));
+
+        let _ = launcher.update(Message::Server(Ok(Box::new(info))));
+        assert_eq!(launcher.settings.servers(), std::slice::from_ref(&second));
+        assert_eq!(launcher.folder(), folder, "its game stays where it is");
+
+        let _ = launcher.update(Message::AddServer(true));
+        launcher.typed_server = "Second.INVALID".into();
+        let _ = launcher.update(Message::Connect);
+        assert_eq!(launcher.server.as_ref(), Some(&second), "the one that is there");
+        assert_eq!(launcher.settings.servers().len(), 1);
     }
 
     #[test]

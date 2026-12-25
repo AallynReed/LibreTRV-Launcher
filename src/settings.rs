@@ -1,5 +1,6 @@
 //! What the launcher keeps between starts, and where its own files are.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,12 @@ pub struct Settings {
     /// The address typed at the first start, when there is no server file.
     pub server: Option<String>,
     pub folder: Option<PathBuf>,
+    /// The servers that were added beside that one, each with a game of its own.
+    pub added: Vec<Added>,
+    /// The address of the added server that is open; none for the first server.
+    pub current: Option<String>,
+    /// What the servers call themselves, by address.
+    pub names: BTreeMap<String, String>,
     /// The name of the last sign-in. The password is never kept.
     pub name: String,
     /// The accounts whose sign-in is kept.
@@ -33,9 +40,32 @@ pub struct Settings {
     pub together: Vec<Account>,
     /// Whether the next sign-in is kept (`crate::kept`).
     pub keep: bool,
+    /// Whether Discord shows the server while a game runs (`crate::discord`).
+    pub discord: bool,
     /// The file was there and neither it nor the copy before it could be read.
     #[serde(skip)]
     pub damaged: bool,
+}
+
+/// A server beside the first one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Added {
+    pub address: String,
+    #[serde(default)]
+    pub folder: Option<PathBuf>,
+}
+
+impl Added {
+    /// The folder that the launcher makes for its game when none is chosen.
+    fn default_folder(&self, own: &Path) -> PathBuf {
+        let host = self.address.split_once("://").map_or(self.address.as_str(), |(_, host)| host);
+        let safe = |c: char| if c.is_ascii_alphanumeric() || "-.".contains(c) { c } else { '_' };
+        own.join(format!("Game {}", host.chars().map(safe).collect::<String>()))
+    }
+
+    fn game_folder(&self, own: &Path) -> PathBuf {
+        self.folder.clone().unwrap_or_else(|| self.default_folder(own))
+    }
 }
 
 /// Whether the window is dark or light.
@@ -108,11 +138,15 @@ impl Default for Settings {
             place: None,
             server: None,
             folder: None,
+            added: Vec::new(),
+            current: None,
+            names: BTreeMap::new(),
             name: String::new(),
             accounts: Vec::new(),
             own_mods: Vec::new(),
             together: Vec::new(),
             keep: true,
+            discord: false,
             damaged: false,
         }
     }
@@ -154,9 +188,54 @@ impl Settings {
         write().map_err(|error| format!("The settings could not be saved: {error}."))
     }
 
-    /// The server's address: the server file's, else the one this launcher was built for, else the
-    /// one typed.
+    fn now(&self) -> Option<&Added> {
+        let current = self.current.as_ref()?;
+        self.added.iter().find(|one| one.address == *current)
+    }
+
+    /// The address of the server that is open.
     pub fn server(&self) -> Option<String> {
+        self.now().map(|one| one.address.clone()).or_else(|| self.first_server())
+    }
+
+    /// The addresses of all servers, the first one first.
+    pub fn servers(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.first_server().into_iter().collect();
+        for one in &self.added {
+            if !all.contains(&one.address) {
+                all.push(one.address.clone());
+            }
+        }
+        all
+    }
+
+    /// What the window calls a server: its name, or its address until that is known.
+    pub fn server_name<'a>(&'a self, address: &'a str) -> &'a str {
+        let host = address.split_once("://").map_or(address, |(_, host)| host);
+        self.names.get(address).map_or(host, String::as_str)
+    }
+
+    /// Opens the server at `address`, which is added when it is new.
+    pub fn open_server(&mut self, address: &str) {
+        self.current = None;
+        if self.first_server().as_deref() == Some(address) {
+            return;
+        }
+        if !self.added.iter().any(|one| one.address == address) {
+            self.added.push(Added { address: address.to_owned(), folder: None });
+        }
+        self.current = Some(address.to_owned());
+    }
+
+    pub fn drop_server(&mut self, address: &str) {
+        self.added.retain(|one| one.address != address);
+        self.names.remove(address);
+        self.current.take_if(|current| current == address);
+    }
+
+    /// The first server's address: the server file's, else the one this launcher was built for, else the
+    /// one typed.
+    pub fn first_server(&self) -> Option<String> {
         let beside = std::env::current_exe().ok()?.with_file_name(SERVER_FILE);
         let beside = fs::read_to_string(beside).ok();
         let given = [beside.as_deref(), option_env!("LIBRETRV_SERVER"), self.server.as_deref()];
@@ -219,13 +298,43 @@ impl Settings {
         }
     }
 
-    /// Whether the game is in the folder that the launcher makes when none is chosen.
-    pub fn default_folder(&self, own: &Path) -> bool {
-        self.game_folder(own) == own.join("Game")
+    /// Whether `folder` is one that the launcher makes for a game when none is chosen.
+    pub fn is_default(&self, own: &Path, folder: &Path) -> bool {
+        folder == own.join("Game") || self.added.iter().any(|one| one.default_folder(own) == folder)
     }
 
+    /// Where the game of the server that is open is.
     pub fn game_folder(&self, own: &Path) -> PathBuf {
+        self.now().map_or_else(|| self.first_folder(own), |one| one.game_folder(own))
+    }
+
+    fn first_folder(&self, own: &Path) -> PathBuf {
         self.folder.clone().unwrap_or_else(|| own.join("Game"))
+    }
+
+    pub fn set_folder(&mut self, folder: PathBuf) {
+        let current = self.current.as_ref();
+        match self.added.iter_mut().find(|one| Some(&one.address) == current) {
+            Some(one) => one.folder = Some(folder),
+            None => self.folder = Some(folder),
+        }
+    }
+
+    /// The folders of every server's game.
+    pub fn game_folders(&self, own: &Path) -> Vec<PathBuf> {
+        let mut all = vec![self.first_folder(own)];
+        all.extend(self.added.iter().map(|one| one.game_folder(own)));
+        all
+    }
+
+    /// Whether `folder` is in the way of another server's game: two builds in one folder would
+    /// break each other.
+    pub fn is_taken(&self, own: &Path, folder: &Path) -> bool {
+        let small = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+        let (now, folder) = (small(&self.game_folder(own)), small(folder));
+        let others = self.game_folders(own).into_iter().map(|one| small(&one));
+        let mut others = others.filter(|one| *one != now);
+        others.any(|one| one.starts_with(&folder) || folder.starts_with(&one))
     }
 }
 
@@ -262,6 +371,31 @@ mod tests {
         assert_eq!(first_address(text).as_deref(), Some("https://example.org"));
         assert_eq!(first_address("# nothing\n"), None);
         assert_eq!(first_address("http://example.org"), None);
+    }
+
+    #[test]
+    fn each_server_has_a_game_of_its_own() {
+        let own = Path::new("O");
+        let mut settings =
+            Settings { server: Some("https://a.example.org".into()), ..Settings::default() };
+        settings.open_server("https://b.example.org:8443");
+        assert_eq!(settings.server().as_deref(), Some("https://b.example.org:8443"));
+        assert_eq!(settings.server_name("https://b.example.org:8443"), "b.example.org:8443");
+        assert_eq!(settings.game_folder(own), own.join("Game b.example.org_8443"));
+        assert!(settings.is_default(own, &settings.game_folder(own)));
+        settings.set_folder("D:/B".into());
+        assert_eq!((settings.game_folder(own), &settings.folder), ("D:/B".into(), &None));
+
+        settings.open_server("https://a.example.org");
+        assert_eq!(settings.servers().len(), 2, "the first one is not added again");
+        assert_eq!(settings.game_folder(own), own.join("Game"));
+        for (folder, taken) in [("d:/b", true), ("D:/B/x", true), ("D:/", true), ("D:/C", false)] {
+            assert_eq!(settings.is_taken(own, Path::new(folder)), taken, "{folder}");
+        }
+        assert!(!settings.is_taken(own, &own.join("Game")), "its own");
+        settings.open_server("https://b.example.org:8443");
+        settings.drop_server("https://b.example.org:8443");
+        assert_eq!(settings.server().as_deref(), Some("https://a.example.org"));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::look::{self, strong, words};
 use crate::view::{Part, link, plain};
 use crate::{apart, mods};
 
-const OFF: &str = ".disabled";
+pub const OFF: &str = ".disabled";
 
 /// A mods folder: an account's, or the shared one.
 pub type Whose = Option<String>;
@@ -87,7 +87,7 @@ fn unpack(pack: &Path, to: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// The mod `name` in `mods`, turned on or off.
-fn held(mods: &Path, name: &str) -> Option<PathBuf> {
+pub fn held(mods: &Path, name: &str) -> Option<PathBuf> {
     [mods.join(name), mods.join(format!("{name}{OFF}"))].into_iter().find(|file| file.is_file())
 }
 
@@ -145,7 +145,7 @@ fn give(job: &Job, files: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-fn put(file: &Path, mods: &Path, name: &str) -> Result<(), String> {
+pub fn put(file: &Path, mods: &Path, name: &str) -> Result<(), String> {
     let old = held(mods, name);
     let same = |old: &PathBuf| fs::canonicalize(old).ok() == fs::canonicalize(file).ok();
     if old.as_ref().is_some_and(same) {

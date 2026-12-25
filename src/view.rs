@@ -12,7 +12,7 @@ use crate::app::{Files, Launcher, Message, Move, Place};
 use crate::files;
 use crate::keys::{self, reach};
 use crate::look::{self, strong, words};
-use crate::mods_view::{self, TABS};
+use crate::mods_view;
 use crate::scene::scene;
 use crate::seasons::{self, Pick};
 use crate::settings::{Shade, TextSize};
@@ -54,8 +54,9 @@ pub fn view(app: &Launcher) -> Part<'_> {
     let below = container(below).padding([22, 28]).width(Length::Fill).height(BELOW);
     let below = below.style(look::filled(look::GROUND));
     // The software renderer draws a covering picture past its place, so the rest lies over it.
-    let under =
-        column![space().height(TABS), banner(app)].push(strip()).push(space().height(BELOW));
+    let under = column![space().height(mods_view::high(app)), banner(app)]
+        .push(strip())
+        .push(space().height(BELOW));
     let over = column![mods_view::tabs(app), space::vertical()].push(strip()).push(below);
     let page = stack![under, over];
     if app.settings_open { stack![page, settings(app)].into() } else { page.into() }
@@ -108,6 +109,15 @@ pub fn plain<'a>(
     reach(button, on)
 }
 
+/// [`plain`] that the keyboard stays on while it cannot be pressed for a moment.
+pub fn steady<'a>(label: &'a str, press: Option<Message>) -> Part<'a> {
+    let button = button(iced::widget::text(label).size(15))
+        .padding([8, 16])
+        .style(look::plain_button)
+        .on_press_maybe(press);
+    reach(button, true)
+}
+
 /// [`plain`] that the keyboard is sent to by its `id`.
 pub fn plain_as(id: String, label: &str, press: Option<Message>) -> Part<'_> {
     let on = press.is_some();
@@ -139,12 +149,12 @@ pub fn hint<'a>(part: Part<'a>, does: impl iced::widget::text::IntoFragment<'a>)
 pub fn tab<'a>(
     label: impl iced::widget::text::IntoFragment<'a>,
     shown: bool,
-    press: Message,
+    press: impl Into<Option<Message>>,
 ) -> Part<'a> {
     let button = button(iced::widget::text(label).size(15))
         .padding([7, 16])
         .style(look::tab(shown))
-        .on_press(press);
+        .on_press_maybe(press.into());
     reach(button, true)
 }
 
@@ -171,6 +181,7 @@ fn address(app: &Launcher) -> Part<'_> {
         row![field, plain("Connect", Some(Message::Connect))].spacing(10),
     ]
     .push(trouble(app, Place::Server))
+    .push(app.adding_server.then(|| link("Back", Message::AddServer(false))))
     .spacing(10)
     .into()
 }
@@ -185,6 +196,7 @@ fn accounts(app: &Launcher) -> Part<'_> {
         let plays = app.plays(name);
         let label = match () {
             () if plays => "Playing",
+            () if app.resuming.as_deref() == Some(name) && app.checking_mods => "Checking",
             () if app.resuming.as_deref() == Some(name) => "Signing in",
             () => "Play",
         };
@@ -333,6 +345,7 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
             });
             ("Stop", true, format!("{done} of {total}.{rest}"))
         }
+        Files::Ready if app.checking_mods => ("Play", false, "Checking your mods.".into()),
         Files::Ready if app.signing_in => ("Play", false, "Signing in.".into()),
         Files::Ready if app.asks_name() => ("Play", app.typed_both(), "Sign in to play.".into()),
         Files::Ready => match app.chosen() {
@@ -449,11 +462,29 @@ fn settings(app: &Launcher) -> Part<'_> {
     let mut themes = vec![("Automatic", Pick::Automatic), ("None", Pick::Never)];
     themes.extend(seasons::ALL.iter().map(|season| (season.label, Pick::One(season))));
     parts = parts.push(choice("Theme", app.settings.theme, &themes, Message::Theme));
+    let discord = app.info.as_ref().filter(|info| info.discord_app.is_some()).map(|info| {
+        let tick = checkbox(app.settings.discord)
+            .label(format!("Show \"Playing on {}\" on Discord", look::short(&info.name, 40)))
+            .on_toggle(Message::Discord)
+            .size(18)
+            .text_size(15)
+            .style(look::check);
+        reach(tick, true)
+    });
+    parts = parts.push(discord);
     if let Some(server) = &app.server {
         parts = parts.push(column![caption("Server"), words(server.as_str(), 15.0, look::INK)]);
-        if app.settings.server == app.server {
-            parts = parts.push(plain("Use another server", free.then_some(Message::LeaveServer)));
-        }
+        let switch = app.may_switch();
+        let added = !app.settings.added.is_empty();
+        let add = plain("Add a server", switch.then_some(Message::AddServer(true)));
+        let leave = app.may_leave().then(|| {
+            let label = if added { "Remove this server" } else { "Use another server" };
+            let press = (free && switch).then_some(Message::LeaveServer);
+            plain_as("leave".into(), label, press)
+        });
+        parts = parts.push(row![add].push(leave).spacing(10));
+        let told = "Removing a server signs out its accounts and leaves its game in its folder.";
+        parts = parts.push((added && app.may_leave()).then(|| caption(told)));
     }
     let said = if app.copied {
         "The details are copied. Paste them where you ask for help."

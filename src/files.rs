@@ -263,7 +263,7 @@ fn checked(list: FileList, build: &str) -> Result<FileList, String> {
 }
 
 /// Whether `path` names a file below the game folder on Windows, outside the launcher's own.
-fn inside(path: &str) -> bool {
+pub fn inside(path: &str) -> bool {
     const DEVICES: [&str; 6] = ["con", "prn", "aux", "nul", "com", "lpt"];
     let part = |part: &str| {
         let stem = part.split('.').next().unwrap_or_default().to_ascii_lowercase();
@@ -612,7 +612,7 @@ pub fn hash_of(path: &Path) -> io::Result<String> {
     Ok(hex(&hasher.finalize()))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

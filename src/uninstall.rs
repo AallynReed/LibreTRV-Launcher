@@ -68,8 +68,7 @@ pub fn run() {
         return say(MessageLevel::Info, "The game is running. Close it, then remove the launcher.");
     }
     let settings = Settings::load(&own);
-    let game = settings.game_folder(&own);
-    let Some(with_game) = ask(&settings, &own, &game) else { return };
+    let Some(with_game) = ask(&settings, &own) else { return };
     drop(lock);
     let out = Out { own: &own, key: APPS, places: install::PLACES };
     match out.remove(&settings, with_game) {
@@ -85,13 +84,17 @@ pub fn run() {
 }
 
 /// Whether the game goes too; none when nothing goes.
-fn ask(settings: &Settings, own: &Path, game: &Path) -> Option<bool> {
+fn ask(settings: &Settings, own: &Path) -> Option<bool> {
     let launcher = "Remove LibreTRV Launcher and its saved sign-ins from this PC?";
     let dialog = MessageDialog::new().set_title(TITLE).set_level(MessageLevel::Warning);
-    let Some(what) = what_goes(settings, own, game) else {
+    let games = settings.game_folders(own);
+    let what: Vec<String> =
+        games.iter().filter_map(|game| what_goes(settings, own, game)).collect();
+    if what.is_empty() {
         let answer = dialog.set_description(launcher).set_buttons(MessageButtons::YesNo).show();
         return (answer == MessageDialogResult::Yes).then_some(false);
-    };
+    }
+    let what = what.join(" and ");
     let words = format!(
         "{launcher}\n\nShould {what} go too? This cannot be undone.\n\nYes removes both, No keeps the game, and Cancel removes nothing."
     );
@@ -104,7 +107,7 @@ fn ask(settings: &Settings, own: &Path, game: &Path) -> Option<bool> {
 
 /// How the launcher made the game's folder. The one it makes by itself needs no mark.
 fn made(settings: &Settings, own: &Path, game: &Path) -> Option<Made> {
-    files::made(game).or_else(|| settings.default_folder(own).then_some(Made::Folder))
+    files::made(game).or_else(|| settings.is_default(own, game).then_some(Made::Folder))
 }
 
 /// What of the game the launcher may remove, in words; none when that is nothing.
@@ -131,23 +134,26 @@ impl Out<'_> {
     /// goes first: when it cannot, the launcher is still there to try again.
     fn remove(&self, settings: &Settings, with_game: bool) -> Result<Option<String>, String> {
         let own = self.own;
-        let game = settings.game_folder(own);
-        let mut left = None;
-        if with_game && what_goes(settings, own, &game).is_some() {
+        let mut left = Vec::new();
+        for game in settings.game_folders(own).into_iter().filter(|_| with_game) {
+            if what_goes(settings, own, &game).is_none() {
+                continue;
+            }
             let made = made(settings, own, &game);
             let all = remove_game(&game, made).map_err(|error| {
                 format!("The game in {} could not be removed: {error}.", game.display())
             })?;
-            left = (!all).then(|| {
+            if !all {
                 let folder = game.display();
-                format!("What the launcher did not put in {folder} is still there.")
-            });
+                left.push(format!("What the launcher did not put in {folder} is still there."));
+            }
         }
+        let left = (!left.is_empty()).then(|| left.join("\n"));
         for account in &settings.accounts {
             kept::forget(&account.server, &account.name)?;
             kept::forget(&account.server, "")?;
         }
-        if let Some(server) = &settings.server {
+        for server in settings.server.iter().chain(settings.added.iter().map(|one| &one.address)) {
             kept::forget(server, "")?;
         }
         install::remove_shortcuts(&own.join(install::NAME), self.places)?;
@@ -204,11 +210,12 @@ fn own_files(own: &Path) -> Vec<PathBuf> {
     let program = install::NAME.trim_end_matches("exe");
     let ours = |name: &str| {
         let ticket = name.starts_with("sign-in-") && name.ends_with(".txt");
+        let key = name.starts_with("server-") && name.ends_with(".pem");
         let old = name.strip_prefix(program).is_some_and(|end| {
             let number = end.strip_prefix("old").or_else(|| end.strip_prefix("new"));
             number.is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()))
         });
-        known.contains(&name) || ticket || old
+        known.contains(&name) || ticket || key || old
     };
     let inside = fs::read_dir(own).into_iter().flatten().flatten();
     let files = inside.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()));
@@ -314,8 +321,11 @@ mod tests {
         let key = Key::new("remove");
         let places = all.path().join("Desktop");
         fs::create_dir(&places).unwrap();
-        let (own, settings) = installed(all.path(), None, &key);
+        let (own, mut settings) = installed(all.path(), None, &key);
+        settings.open_server("https://second.example.org");
         put(&own, "notes.txt", "the player's");
+        put(&own, "server-0123456789abcdef.pem", "key");
+        put(&own, "Game second.example.org/.libretrv/list.json", "{}");
         put(&own, "Game/.libretrv/list.json", "{}");
         put(&own, "Game/Trove_x64.exe", "game");
         let exe = own.join(install::NAME);
@@ -325,7 +335,8 @@ mod tests {
 
         let out = Out { own: &own, key: &key.0, places: &places };
         assert_eq!(out.remove(&settings, false), Ok(None));
-        assert_eq!(names(&own), ["Game", "LibreTRV-Launcher.exe", "notes.txt"]);
+        let games = ["Game", "Game second.example.org"];
+        assert_eq!(names(&own), [&games[..], &["LibreTRV-Launcher.exe", "notes.txt"]].concat());
         assert!(names(Path::new(&places)).is_empty());
         assert!(key.open().is_err());
         assert!(own.join("Game/Trove_x64.exe").exists());

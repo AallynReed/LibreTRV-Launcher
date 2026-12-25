@@ -20,12 +20,18 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - It keeps several accounts, each with its own Play button, and several can be in the game at once. Tick some of them to start them together; their windows are then put beside each other.
 - It asks for the code of an account with two-factor sign-in.
 - The Account tab does what the server's account page does: the In-Game Name, password, email address, 2FA, apps, game logins, your data and deleting the account. It opens with the account's password and code.
+- Mods can be sorted and shown by category, and all of those shown can be turned on or off at once. A locked mod stays at its version: neither an update nor a modpack changes it.
+- A profile keeps which mods are on under a name, and one press switches to it. An account with mods of its own has profiles of its own. They are in `libretrv-profiles.json` in the mods folder.
+- "Share" on the Mods tab makes a code of the mods that are on. It names each by its id and version on the Mods hub, so it needs no server; mods that the hub does not have are named to you and left out. Whoever pastes it sees the list first, and each file is checked against the hub's SHA-256.
+- A server can name mods that it does not allow. The launcher looks inside the mods that are on before each start, `.tpack` and `.zip` files included, turns those off and says which and why. A mod that cannot be read is turned off too.
 - An account can have mods of its own, or play with the shared ones.
 - Mod files of your own (`.tmod`, `.zip`, and `.tpack` modpacks) can be added, and each goes to the accounts you pick.
 - It dresses for the season or the event that the server names, with what falls over the banner standing still while a game runs, while another window is in front, and when Windows shows no animations. Settings has every theme, and none.
 - Settings has dark and light colours, or those of Windows, and three text sizes. The window opens where it was and as large as it was.
 - Tab and Shift+Tab go through everything that can be pressed, and Enter or the space bar presses it.
 - Only one launcher runs at a time: starting it again shows the one that is open.
+- Settings can show "Playing on" and the server's name on Discord while a game runs. It is off until you turn it on, goes over Discord's own pipe on this PC, and is there only for a server with a `discord_app`.
+- Settings can add more servers. Each has its own accounts and its own game folder, tabs at the top go from one to the other, and their games run side by side.
 - "Copy details" in Settings copies the versions, the game folder, the number of mods and the last errors for a help request, without login names. The errors come from its log, `%LOCALAPPDATA%\LibreTRV\launcher.log`, which stays on your PC.
 - Your password is never saved. "Keep me signed in" keeps a token per account from the server in Windows' Credential Manager, and "Sign out" removes it.
 
@@ -53,6 +59,20 @@ Every address has to be `https://`, except on your own PC.
 | `GET <files>/objects/<first 2 digits>/<SHA-256>` | One file; it takes ranges, so a stopped download goes on where it was |
 
 LibreTRV's `trvd` answers the first five, and its `trv-cdn` makes the files of the last two.
+
+An optional `discord_app` in `launcher.json` is the id of a Discord application, as text: `"discord_app": "123456789012345678"`. Discord shows that application's name and picture beside the status.
+
+`launcher.json` can name mods that nobody may play with, at most 2000, in a file of up to 1 MiB:
+
+```json
+"banned_mods": [
+  { "name": "Bright Hat", "why": "It hides other players.", "sha256": "<64 hex digits>" },
+  { "name": "Any health bar", "path": "ui/hud.swf" },
+  { "name": "Some mod", "mod": "owner/name" }
+]
+```
+
+`name` is what the player reads, and `why` may be left out. At least one of the others is needed, and all that are there have to fit: `sha256` is of a file inside a mod or of the whole mod file, `path` is the file that it replaces, whole and in any case, and `mod` is an id on the Mods hub, known by the SHA-256 of its versions there. With both `sha256` and `path`, one file has to fit both. A `mod` rule needs the Mods hub's answer; the other two work without it. An entry that cannot be read is left out and logged.
 
 ## Building
 
