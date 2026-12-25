@@ -282,11 +282,13 @@ impl Launcher {
         if files.is_empty() || !self.folder().join(play::EXE).is_file() {
             return;
         }
+        let fits = |file: &PathBuf| assign::name(file).is_some() || assign::is_pack(file);
         let (files, others): (Vec<_>, Vec<_>) =
-            files.into_iter().partition(|file| file.is_file() && assign::name(file).is_some());
+            files.into_iter().partition(|file| file.is_file() && fits(file));
         self.mods_open = true;
-        self.mods.trouble = (!others.is_empty())
-            .then(|| "Only .tmod and .zip files are mods; the others are left out.".into());
+        self.mods.trouble = (!others.is_empty()).then(|| {
+            "Only .tmod, .zip and .tpack files are taken; the others are left out.".into()
+        });
         if files.is_empty() {
             return;
         }
@@ -686,7 +688,8 @@ impl Launcher {
             }
             Message::PickFiles => {
                 return work(|| {
-                    let picker = rfd::FileDialog::new().add_filter("Trove mods", &["tmod", "zip"]);
+                    let picker =
+                        rfd::FileDialog::new().add_filter("Trove mods", &["tmod", "zip", "tpack"]);
                     Message::Files(picker.pick_files().unwrap_or_default())
                 });
             }

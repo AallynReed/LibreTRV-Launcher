@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use btt_core::modfile::{TroveMod, format};
 use iced::widget::{Column, center, checkbox, column, row, scrollable};
 use iced::{Alignment, Length};
 
@@ -53,6 +54,37 @@ pub fn name(file: &Path) -> Option<String> {
     (small.ends_with(".tmod") || small.ends_with(".zip")).then(|| name.to_owned())
 }
 
+/// Whether `file` is a modpack, a file with whole mods inside.
+pub fn is_pack(file: &Path) -> bool {
+    file.extension().is_some_and(|end| end.eq_ignore_ascii_case("tpack"))
+}
+
+/// Writes the mods inside `pack` to the folder `to`.
+fn unpack(pack: &Path, to: &Path) -> Result<Vec<PathBuf>, String> {
+    let title = pack.file_name().unwrap_or_default().to_string_lossy();
+    let failed = |why: &dyn std::fmt::Display| format!("{title} cannot be read: {why}.");
+    let bytes = fs::read(pack).map_err(|error| failed(&error))?;
+    let names = format::raw_file_names(&bytes).map_err(|error| failed(&error))?;
+    let inside = TroveMod::read_tmod(pack, bytes, false).map_err(|error| failed(&error))?.files;
+    if inside.is_empty() || inside.len() != names.len() {
+        return Err(failed(&"it has no mods inside"));
+    }
+    fs::create_dir_all(to).map_err(|error| failed(&error))?;
+    let mut files = Vec::new();
+    for (inner, mod_file) in names.iter().zip(&inside) {
+        let plain = inner.rsplit(['/', '\\']).next().unwrap_or_default();
+        let fits = !plain.contains(|c: char| c.is_control() || r#":*?"<>|"#.contains(c));
+        let Some(plain) = name(Path::new(plain)).filter(|_| fits) else {
+            return Err(failed(&format!("\"{inner}\" inside is not a mod")));
+        };
+        let file = to.join(plain);
+        let data = mod_file.data().map_err(|error| failed(&error))?;
+        fs::write(&file, data).map_err(|error| failed(&error))?;
+        files.push(file);
+    }
+    Ok(files)
+}
+
 /// The mod `name` in `mods`, turned on or off.
 fn held(mods: &Path, name: &str) -> Option<PathBuf> {
     [mods.join(name), mods.join(format!("{name}{OFF}"))].into_iter().find(|file| file.is_file())
@@ -76,11 +108,27 @@ pub fn apply(job: &Job) -> (Vec<String>, Result<(), String>) {
         }
         parted.push(name.clone());
     }
-    (parted, give(job))
+    let unpacked = job.game.join(".libretrv").join("packs");
+    let done = mods_in(&job.files, &unpacked).and_then(|files| give(job, &files));
+    let _ = fs::remove_dir_all(unpacked);
+    (parted, done)
 }
 
-fn give(job: &Job) -> Result<(), String> {
-    for file in &job.files {
+/// `files` with the mods of each modpack in its place, unpacked under `to`.
+fn mods_in(files: &[PathBuf], to: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut mods = Vec::new();
+    for (number, file) in files.iter().enumerate() {
+        if is_pack(file) {
+            mods.extend(unpack(file, &to.join(number.to_string()))?);
+        } else {
+            mods.push(file.clone());
+        }
+    }
+    Ok(mods)
+}
+
+fn give(job: &Job, files: &[PathBuf]) -> Result<(), String> {
+    for file in files {
         let name = name(file).ok_or("That is not a mod file.")?;
         for place in &job.add {
             let mods = mods_of(&job.game, place);
@@ -113,9 +161,15 @@ fn put(file: &Path, mods: &Path, name: &str) -> Result<(), String> {
 }
 
 pub fn view<'a>(app: &'a Launcher, asked: &'a Assign) -> Part<'a> {
-    let names: Vec<String> = asked.files.iter().filter_map(|file| name(file)).collect();
-    let title = match names.as_slice() {
-        [one] => format!("Who plays with {}?", look::short(one, 50)),
+    let named = |file: &PathBuf| Some(file.file_name()?.to_string_lossy().into_owned());
+    let title = match asked.files.as_slice() {
+        [one] => {
+            let title = name(one).or_else(|| named(one)).unwrap_or_default();
+            format!("Who plays with {}?", look::short(&title, 50))
+        }
+        many if many.iter().any(|file| is_pack(file)) => {
+            format!("Who plays with the mods in these {} files?", many.len())
+        }
         many => format!("Who plays with these {} mods?", many.len()),
     };
     let ready = !asked.working;
@@ -178,6 +232,44 @@ mod tests {
         assert_eq!(name("a/Hat.tmod.disabled").as_deref(), Some("Hat.tmod"));
         assert_eq!(name("Hat.ZIP").as_deref(), Some("Hat.ZIP"));
         assert_eq!((name("hat.exe"), name("hat.tmod.part")), (None, None));
+    }
+
+    #[test]
+    fn a_modpack_gives_each_mod_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Game");
+        let pack = |inner: &[&str]| {
+            let files: Vec<_> = (0_u64..)
+                .zip(inner)
+                .map(|(index, path)| format::OutFile {
+                    path,
+                    index,
+                    offset: index * 4,
+                    data: b"hat!",
+                    checksum: 0,
+                })
+                .collect();
+            let file = dir.path().join("Some pack.TPACK");
+            fs::write(&file, format::write_container(1, &[("title", "x")], &files).unwrap())
+                .unwrap();
+            file
+        };
+        let job = |file| Job {
+            game: game.clone(),
+            files: vec![file],
+            part: Vec::new(),
+            add: vec![None],
+            remove: Vec::new(),
+        };
+        assert_eq!(apply(&job(pack(&["Red Hat.tmod", "up/Blue.tmod"]))).1, Ok(()));
+        for name in ["Red Hat.tmod", "Blue.tmod"] {
+            assert_eq!(fs::read(game.join("mods").join(name)).unwrap(), b"hat!", "{name}");
+        }
+        assert!(!game.join(".libretrv/packs").exists());
+        assert!(apply(&job(pack(&["bad.exe"]))).1.is_err());
+        assert!(!game.join("mods/bad.exe").exists());
+        fs::write(dir.path().join("no.tpack"), "nothing").unwrap();
+        assert!(apply(&job(dir.path().join("no.tpack"))).1.is_err());
     }
 
     #[test]
