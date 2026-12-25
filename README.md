@@ -1,7 +1,48 @@
 # LibreTRV Launcher
 
-A native launcher for LibreTRV servers, written in Rust. It downloads the game files a server uses, signs you in and starts the game.
+A native Windows launcher for [LibreTRV](https://github.com/AallynReed/LibreTRV) servers, written in Rust with [iced](https://iced.rs). It downloads the game files that the server uses, signs you in and starts the game.
 
-It is in early development and does not work yet.
+It is an alpha version. Not affiliated with or endorsed by Gamigo or Trion Worlds.
 
-Not affiliated with or endorsed by gamigo or Trion Worlds.
+## Playing
+
+Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/LibreTRV-Launcher/releases) and run it. Press Install, sign in with your server account and press Play.
+
+- The game goes to a folder of its own, `%LOCALAPPDATA%\LibreTRV\Game`, or the one you choose in Settings. The launcher refuses the folders of Glyph and Steam, so it never touches an official install.
+- Each file is checked against the server's list before it is used. "Check every file" in Settings repairs a damaged install.
+- Your password is never saved. "Keep me signed in" keeps a token from the server in Windows' Credential Manager, and "Sign out" removes it.
+
+## Which server it opens
+
+The first of these that is there:
+
+1. `server.txt` beside the program, holding the server's address
+2. The address that the program was built with (`LIBRETRV_SERVER`)
+3. The address typed at the first start
+
+Every address has to be `https://`, except on your own PC.
+
+## What the server gives
+
+| Request | Answer |
+|---|---|
+| `GET <server>/launcher.json` | The server's name, its login and game addresses, its game build, and where the files, banner and notice are |
+| `POST <login>/launcher/signin` | The game's ticket for a login name and password, and a token when the sign-in is kept |
+| `POST <login>/launcher/resume` | A new ticket for that token |
+| `POST <login>/launcher/signout` | Forgets the token |
+| `GET <files>/builds/<build>.json` | The build's files: path, size and SHA-256 |
+| `GET <files>/objects/<first 2 digits>/<SHA-256>` | One file; it takes ranges, so a stopped download goes on where it was |
+
+LibreTRV's `trvd` answers the first four, and its `trv-cdn` makes the files of the last two.
+
+## Building
+
+```powershell
+cargo build --release
+```
+
+Set `LIBRETRV_SERVER` first to build one that opens with your server. Pushing a tag named after the version in `src/main.rs` builds and publishes a release with the repository variable of the same name.
+
+## Licence
+
+[AGPL-3.0-or-later](LICENSE)
