@@ -1,7 +1,7 @@
 //! The Mods tab: the mods in the game folder, and more of them from the sites that Better Trove
 //! Tools knows. Its library does the work; here is what the tab shows and asks for.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use iced::widget::image::Handle;
 use serde_json::{Value, json};
 
 use crate::app::{self, work};
+use crate::profiles::{self, Profile};
 use crate::{assign, files, look};
 
 const ANSWER_WITHIN: Duration = Duration::from_secs(400);
@@ -149,10 +150,16 @@ pub enum Message {
     UpdateAll,
     Remove(String),
     Undo,
+    /// The name typed for a new profile.
+    Naming(String),
+    SaveProfile,
+    Profile(String),
+    DeleteProfile(String),
     Get(String),
     GetPack(String, Option<String>),
 
     Mine(Result<Vec<Mine>, String>),
+    Profiles(Result<Vec<Profile>, String>),
     Newer(HashMap<String, Newer>),
     Found(u64, Result<Listing, String>),
     Pictures(u64, Vec<(String, Handle)>),
@@ -166,6 +173,8 @@ pub struct Mods {
     pub page: Page,
     pub mine: Option<Vec<Mine>>,
     pub newer: HashMap<String, Newer>,
+    pub profiles: Vec<Profile>,
+    pub naming: String,
     pub sort: Sort,
     /// The category that is shown of the page, all without one.
     pub category: Option<String>,
@@ -195,6 +204,8 @@ impl Mods {
             page: Page::Mine,
             mine: None,
             newer: HashMap::new(),
+            profiles: Vec::new(),
+            naming: String::new(),
             sort: Sort::Name,
             category: None,
             site_sort: "",
@@ -230,7 +241,59 @@ impl Mods {
 
     fn read(&self) -> Task<app::Message> {
         let folder = self.folder.clone();
-        work(move || app::Message::Mods(Message::Mine(mine(&folder))))
+        let own = folder.clone();
+        Task::batch([
+            work(move || app::Message::Mods(Message::Mine(mine(&folder)))),
+            work(move || app::Message::Mods(Message::Profiles(profiles::read(&own)))),
+        ])
+    }
+
+    /// The mods that are on, as a profile names them.
+    fn on(&self) -> BTreeSet<String> {
+        let on = self.mine.iter().flatten().filter(|entry| entry.on);
+        on.map(|entry| profiles::key(Path::new(&entry.path))).collect()
+    }
+
+    /// The profile whose mods are the ones that are on.
+    pub fn profile(&self) -> Option<&Profile> {
+        let on = self.on();
+        self.profiles.iter().find(|profile| self.has(profile) == on)
+    }
+
+    /// The mods of `profile` that are in the game.
+    fn has(&self, profile: &Profile) -> BTreeSet<String> {
+        let mine = self.mine.iter().flatten();
+        let mine: BTreeSet<_> = mine.map(|entry| profiles::key(Path::new(&entry.path))).collect();
+        profile.mods.intersection(&mine).cloned().collect()
+    }
+
+    /// Turns on the mods of the profile `name`, and off every other.
+    fn switch(&mut self, name: &str) -> Task<app::Message> {
+        let found = self.profiles.iter().find(|profile| profile.name == name).cloned();
+        let Some(profile) = found.filter(|_| self.doing.is_empty()) else {
+            return Task::none();
+        };
+        let (on, off) = self.to_switch(&profile);
+        let has = self.has(&profile);
+        let gone: Vec<String> = profile.mods.difference(&has).cloned().collect();
+        self.change(ALL.into(), move |folder| {
+            // Off first: two mods may change the same files.
+            let off = turn(folder, &off, false);
+            turn(folder, &on, true).and(off)?;
+            let gone = gone.join(", ");
+            Ok((!gone.is_empty()).then(|| format!("Not in the game, so left out: {gone}.")))
+        })
+    }
+
+    /// The paths of the mods to turn on, and of those to turn off, for `profile`.
+    fn to_switch(&self, profile: &Profile) -> (Vec<String>, Vec<String>) {
+        let wanted = |entry: &&Mine| profile.mods.contains(&profiles::key(Path::new(&entry.path)));
+        let (on, off): (Vec<&Mine>, Vec<&Mine>) = self.mine.iter().flatten().partition(wanted);
+        let paths = |some: Vec<&Mine>, on: bool| -> Vec<String> {
+            let other = some.into_iter().filter(|entry| entry.on != on);
+            other.map(|entry| entry.path.clone()).collect()
+        };
+        (paths(on, true), paths(off, false))
     }
 
     fn find(&mut self, page: i64) -> Task<app::Message> {
@@ -322,11 +385,14 @@ impl Mods {
         let Some(newer) = self.newer.get(&path).cloned() else {
             return Task::none();
         };
-        self.change(path.clone(), move |folder| match newer.hub {
-            Some((id, branch)) => {
-                quiet(&call("install_mods_hub_mod_sync", vec![json!(folder), json!(id), branch]))
-            }
-            None => quiet(&call("perform_mod_update", vec![json!(folder), json!(path)])),
+        self.change(path.clone(), move |folder| {
+            profiles::following(folder, || match newer.hub {
+                Some((id, branch)) => {
+                    let args = vec![json!(folder), json!(id), branch];
+                    quiet(&call("install_mods_hub_mod_sync", args))
+                }
+                None => quiet(&call("perform_mod_update", vec![json!(folder), json!(path)])),
+            })
         })
     }
 
@@ -407,6 +473,22 @@ impl Mods {
                     quiet(&call("undo_delete_mod", vec![json!(undo)]))
                 });
             }
+            Message::Naming(name) => {
+                self.naming = name.chars().take(profiles::LONGEST).collect();
+            }
+            Message::SaveProfile => {
+                let saved = profiles::save(&self.folder, &self.naming, self.on());
+                if saved.is_ok() {
+                    self.naming.clear();
+                    self.trouble = None;
+                }
+                return self.update(Message::Profiles(saved));
+            }
+            Message::Profile(name) => return self.switch(&name),
+            Message::DeleteProfile(name) => {
+                let left = profiles::delete(&self.folder, &name);
+                return self.update(Message::Profiles(left));
+            }
             Message::Get(id) => {
                 let (site, locked) = (self.page, self.locked());
                 return self.change(id.clone(), move |folder| match site {
@@ -473,6 +555,8 @@ impl Mods {
                 self.mine.get_or_insert_default();
                 self.trouble = Some(why);
             }
+            Message::Profiles(Ok(profiles)) => self.profiles = profiles,
+            Message::Profiles(Err(why)) => self.trouble = Some(why),
             Message::Newer(newer) => self.newer = newer,
             Message::Found(search, found) if search == self.search => match found {
                 Ok(mut listing) => {
@@ -620,6 +704,9 @@ fn kinds(list: &Value) -> Vec<String> {
 
 /// Turns the mods with these paths on or off; which ones could not be, when some could not.
 pub fn turn(folder: &Path, paths: &[String], on: bool) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
     let answer = call("set_mods_enabled", vec![json!(folder), json!(paths), json!(on)]);
     told(&answer)?;
     turned(&answer, on)
@@ -1023,6 +1110,26 @@ pub mod tests {
         assert_eq!(names(&mods), ["Bow", "Axe"]);
         assert_eq!(mods.to_turn(true), ["Bow.tmod"]);
         assert_eq!(mods.to_turn(false), ["Axe.tmod"], "Cap is not shown");
+    }
+
+    #[test]
+    fn a_profile_turns_on_its_mods_and_no_others() {
+        let mut mods = Mods::new();
+        mods.mine = Some(vec![
+            one("Axe", "Zed", &[]),
+            Mine { on: false, ..one("Bow", "amy", &[]) },
+            one("Cap", "Bob", &[]),
+        ]);
+        let profile = |name: &str, mods: &[&str]| Profile {
+            name: name.into(),
+            mods: mods.iter().map(|&one| one.to_owned()).collect(),
+        };
+        let raid = profile("Raid", &["bow", "cap", "gone"]);
+        mods.profiles = vec![raid.clone(), profile("Now", &["axe", "cap", "gone"])];
+        assert_eq!(mods.to_switch(&raid), (vec!["Bow.tmod".into()], vec!["Axe.tmod".into()]));
+        assert_eq!(mods.profile().map(|one| one.name.as_str()), Some("Now"));
+        mods.profiles.pop();
+        assert_eq!(mods.profile(), None);
     }
 
     #[test]

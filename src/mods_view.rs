@@ -33,6 +33,7 @@ pub fn view(app: &Launcher) -> Part<'_> {
     column![]
         .push(whose(app))
         .push(head(mods))
+        .push(profiles(mods))
         .push(sorting(mods))
         .push(
             (!app.games.is_empty()).then(|| {
@@ -76,7 +77,7 @@ fn whose(app: &Launcher) -> Option<Part<'_>> {
 /// `tabs` in one line, which scrolls when the window is too narrow for them.
 fn sideways<'a>(tabs: impl Into<Part<'a>>) -> Part<'a> {
     let bar = scrollable::Scrollbar::new().width(4).scroller_width(4);
-    let line = scrollable(container(tabs).padding(iced::Padding::new(3.0).bottom(9)));
+    let line = scrollable(container(tabs).padding([7, 3]));
     let line = line.direction(scrollable::Direction::Horizontal(bar)).style(look::scroll);
     container(line).width(Length::Fill).into()
 }
@@ -135,6 +136,44 @@ fn head(mods: &Mods) -> Part<'_> {
         .height(Length::Fixed(40.0))
         .align_y(Alignment::Center)
         .into()
+}
+
+/// The profiles of the installed mods, and a new one for those that are on now.
+fn profiles(mods: &Mods) -> Option<Part<'_>> {
+    let any = mods.mine.as_ref().is_some_and(|mine| !mine.is_empty());
+    if mods.page != Page::Mine || !(any || !mods.profiles.is_empty()) {
+        return None;
+    }
+    let now = mods.profile().map(|profile| profile.name.as_str());
+    let mut line = row![words("Profile", 13.0, look::INK_2)].spacing(4).align_y(Alignment::Center);
+    for profile in &mods.profiles {
+        let name = profile.name.as_str();
+        line = line.push(tab(name, now == Some(name), Message::Mods(Do::Profile(name.into()))));
+    }
+    if mods.profiles.is_empty() {
+        line = line.push(words("None yet", 13.0, look::INK_2));
+    }
+    let delete = now.map(|name| link("Delete", Message::Mods(Do::DeleteProfile(name.into()))));
+    let field = text_input("Name for these mods", &mods.naming)
+        .id("profile")
+        .on_input(|name| Message::Mods(Do::Naming(name)))
+        .on_submit(Message::Mods(Do::SaveProfile))
+        .padding([8, 12])
+        .size(15)
+        .style(look::field)
+        .width(Length::Fixed(190.0));
+    let named = !mods.naming.trim().is_empty() && mods.doing.is_empty();
+    let save = steady("Save", named.then_some(Message::Mods(Do::SaveProfile)));
+    let save = hint(save, "Keep which mods are on now as a profile");
+    Some(
+        row![sideways(line)]
+            .push(delete.map(|delete| hint(delete, "Delete this profile; the mods stay")))
+            .push(field)
+            .push(save)
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+    )
 }
 
 /// How the page is sorted, and the categories to pick from.
@@ -391,6 +430,12 @@ mod tests {
             Mine { on: false, ..one("Crystal Wings of the Quiet Sky", "Bob", &["Wings"]) },
             one("Dragon", "Zed", &["Dragons", "Costumes"]),
         ]);
+        let profile = |name: &str, mods: &[&str]| crate::profiles::Profile {
+            name: name.into(),
+            mods: mods.iter().map(|&one| one.to_owned()).collect(),
+        };
+        launcher.mods.profiles =
+            vec![profile("Everyday", &["better health bars", "dragon"]), profile("Raids", &[])];
         launcher
     }
 
@@ -409,6 +454,23 @@ mod tests {
         let all = Window::new(window::view(&launcher), size).stops(false);
         // Lock, turn and remove of two more.
         assert_eq!(all - stops, 6);
+    }
+
+    #[test]
+    fn a_profile_is_saved_and_deleted() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = with_mods(own.path());
+        let folder = launcher.folder();
+        let _ = launcher.mods.open(folder.clone());
+        launcher.mods.mine = Some(vec![one("Hat", "amy", &[])]);
+        let _ = launcher.update(Message::Mods(Do::Naming("Hats".into())));
+        press(&mut launcher, "Save", "mods-profile-new");
+        assert_eq!(launcher.mods.trouble, None);
+        assert_eq!(crate::profiles::read(&folder).unwrap().len(), 1);
+        assert_eq!(launcher.mods.profile().map(|one| one.name.as_str()), Some("Hats"));
+        press(&mut launcher, "Delete", "mods-profile-saved");
+        assert!(launcher.mods.profiles.is_empty());
+        assert!(crate::profiles::read(&folder).unwrap().is_empty());
     }
 
     #[test]

@@ -21,6 +21,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - It asks for the code of an account with two-factor sign-in.
 - The Account tab does what the server's account page does: the In-Game Name, password, email address, 2FA, apps, game logins, your data and deleting the account. It opens with the account's password and code.
 - Mods can be sorted and shown by category, and all of those shown can be turned on or off at once. A locked mod stays at its version: neither an update nor a modpack changes it.
+- A profile keeps which mods are on under a name, and one press switches to it. An account with mods of its own has profiles of its own. They are in `libretrv-profiles.json` in the mods folder.
 - An account can have mods of its own, or play with the shared ones.
 - Mod files of your own (`.tmod`, `.zip`, and `.tpack` modpacks) can be added, and each goes to the accounts you pick.
 - It dresses for the season or the event that the server names, with what falls over the banner standing still while a game runs, while another window is in front, and when Windows shows no animations. Settings has every theme, and none.

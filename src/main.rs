@@ -17,6 +17,7 @@ mod moving;
 mod one;
 mod pc;
 mod play;
+mod profiles;
 mod scene;
 mod seasons;
 mod server;
