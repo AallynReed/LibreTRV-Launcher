@@ -513,6 +513,17 @@ impl Page {
         self.working.is_none() && act.needs(self).iter().all(filled)
     }
 
+    /// Whether what runs brings something that nobody but this page can show or keep.
+    fn is_bound(&self) -> bool {
+        self.is_ending() || self.working == Some(Act::Recovery)
+    }
+
+    /// Whether `field` is on the page for `act`.
+    fn shows(&self, act: Act, field: Field) -> bool {
+        let open = matches!(act, Act::Open | Act::Prove | Act::TurnOn);
+        (open || self.unfolded == Some(act)) && act.needs(self).contains(&field)
+    }
+
     /// Whether the account's sign-ins may be about to end, so that none is used meanwhile.
     pub fn is_ending(&self) -> bool {
         self.working.is_some_and(Act::ends_sign_ins)
@@ -655,6 +666,7 @@ impl Page {
         server: &str,
     ) -> Task<app::Message> {
         match message {
+            Message::Of(_) | Message::Leave if self.is_bound() => {}
             Message::Of(name) => {
                 if self.of.as_deref() != Some(&name) && self.codes.is_empty() {
                     self.leave(agent, Some(info));
@@ -678,6 +690,7 @@ impl Page {
                 let first = act.needs(self).first().copied();
                 return first.map_or_else(keys::show, focus);
             }
+            Message::Fold if self.working.is_some() => {}
             Message::Fold => {
                 let was = self.unfolded;
                 self.fold();
@@ -899,6 +912,10 @@ impl Page {
                 self.wrong = Some((Spot::Under(Act::Open), why));
                 return focus(Field::Password);
             }
+            // The password is gone when the tab was left meanwhile.
+            "code_needed" if act == Act::Open && self.text(Field::Password).is_empty() => {
+                return focus(Field::Password);
+            }
             "code_needed" if act == Act::Open => {
                 self.asks_code = Some(answer.from.unwrap_or_default());
                 self.code_ask = why;
@@ -907,6 +924,7 @@ impl Page {
             _ => {}
         }
         let field = answer.field.and_then(|name| act.field(&name));
+        let shown = field.filter(|field| self.shows(act, *field));
         if let Some(code @ (Field::Code | Field::Proof | Field::SetUp)) = field {
             self.put(code, String::new());
         }
@@ -930,8 +948,8 @@ impl Page {
             }
             act => act,
         };
-        self.wrong = Some((field.map_or(Spot::Under(act), Spot::At), why));
-        field.map_or_else(Task::none, focus)
+        self.wrong = Some((shown.map_or(Spot::Under(act), Spot::At), why));
+        shown.map_or_else(Task::none, focus)
     }
 
     /// Passwords and the account's code are typed for one request.

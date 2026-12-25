@@ -380,6 +380,14 @@ pub mod tests {
             self.operate(Reveal::default());
         }
 
+        /// Gives the keyboard to what has this id and scrolls there; whether there is one.
+        pub fn show(&mut self, id: &str) -> bool {
+            self.operate(focusable::unfocus::<()>());
+            self.operate(focusable::focus::<()>(Id::from(id.to_owned())));
+            self.operate(Reveal { above: 140.0, below: 260.0, ..Reveal::default() });
+            self.at().is_some()
+        }
+
         /// Whether some widget took the key.
         pub fn tap(&mut self, key: Named) -> bool {
             let events: Vec<Event> = iced_test::simulator::tap_key(key, None).collect();

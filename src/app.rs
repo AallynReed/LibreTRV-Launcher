@@ -853,7 +853,10 @@ impl Launcher {
             return Task::none();
         }
         let more = match &message {
-            account::Message::Replied(reply) => self.settle(reply),
+            account::Message::Replied(reply) => {
+                let more = self.settle(reply);
+                more.filter(|_| reply.whom == self.account.whom(&server))
+            }
             _ => None,
         };
         let task = self.account.update(message, &self.agent, &info, &server);
@@ -2539,6 +2542,46 @@ pub mod tests {
     }
 
     #[test]
+    fn a_refusal_is_always_seen() {
+        use account::{Act, Field, Message as Do, Spot};
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = page_ready(own.path());
+        // The tab was left while the server looked at the password.
+        let asks =
+            r#"{"outcome":"code_needed","field":"code","from":"app","why":"Type the code."}"#;
+        type_in(&mut launcher, Field::Password, "secret");
+        launcher.account.working = Some(Act::Open);
+        let _ = launcher.update(Message::ShowMods(true));
+        let _ = launcher.update(Message::Account(Do::Show));
+        answers(&mut launcher, "anna", Act::Open, asks);
+        assert!(launcher.account.asks_code.is_none());
+
+        opened(&mut launcher, "");
+        let wrong = r#"{"outcome":"wrong_password","field":"password","why":"Wrong."}"#;
+        let no_code = r#"{"outcome":"wrong_code","field":"code","why":"No code."}"#;
+        let spot = |launcher: &Launcher| launcher.account.wrong.as_ref().map(|(spot, _)| *spot);
+        let _ = launcher.update(Message::Account(Do::Unfold(Act::Password)));
+        answers(&mut launcher, "anna", Act::Password, wrong);
+        assert_eq!(spot(&launcher), Some(Spot::At(Field::Password)));
+        launcher.account.working = Some(Act::Password);
+        escape(&mut launcher);
+        assert_eq!(launcher.account.unfolded, Some(Act::Password), "it still runs");
+        let _ = launcher.update(Message::ShowMods(true));
+        let _ = launcher.update(Message::Account(Do::Show));
+        answers(&mut launcher, "anna", Act::Password, wrong);
+        assert_eq!(spot(&launcher), Some(Spot::Under(Act::Password)));
+        // 2FA came on elsewhere, so the page has no field for the code.
+        let _ = launcher.update(Message::Account(Do::Unfold(Act::Delete)));
+        answers(&mut launcher, "anna", Act::Delete, no_code);
+        assert_eq!(spot(&launcher), Some(Spot::Under(Act::Delete)));
+
+        launcher.account.working = Some(Act::Recovery);
+        let _ = launcher.update(Message::Account(Do::Of("bert".into())));
+        let _ = launcher.update(Message::Account(Do::Leave));
+        assert!(launcher.account.is_signed_in(), "its codes are still to come");
+    }
+
+    #[test]
     fn a_new_name_shows_in_the_launcher() {
         let own = tempfile::tempdir().unwrap();
         let mut launcher = page_ready(own.path());
@@ -2558,20 +2601,20 @@ pub mod tests {
         let own = tempfile::tempdir().unwrap();
         let mut launcher = page_ready(own.path());
         let sizes = [("least", Size::new(820.0, 580.0)), ("large-text", Size::new(820.0, 512.0))];
-        let draw = |launcher: &mut Launcher, name: &str, down: usize| {
+        let draw = |launcher: &mut Launcher, name: &str, at: &str| {
             for (shade, word) in [(Shade::Dark, "dark"), (Shade::Light, "light")] {
                 let _ = launcher.update(Message::Shade(shade));
                 let theme = launcher.theme.clone();
                 for (kind, size) in sizes {
                     let mut window = keys::tests::Window::new(view::view(launcher), size);
-                    (0..down).for_each(|_| window.tab(false));
+                    window.show(at);
                     window.save(&theme, &format!("account-{name}-{word}-{kind}"));
                 }
             }
         };
-        draw(&mut launcher, "sign-in", 0);
+        draw(&mut launcher, "sign-in", Field::Password.id());
         opened(&mut launcher, r#","two_factor":{"from":"app","recovery":7}"#);
-        draw(&mut launcher, "top", 0);
+        draw(&mut launcher, "top", "");
         for (act, name) in [
             (Act::Name, "name"),
             (Act::Password, "password"),
@@ -2586,13 +2629,45 @@ pub mod tests {
             type_in(&mut launcher, Field::Password, "secret");
             let stops = keys::tests::Window::new(view::view(&launcher), sizes[0].1).stops(false);
             assert!(stops > 15, "{name}: {stops}");
-            draw(&mut launcher, name, stops / 2);
+            let at = [Field::Password, Field::Name].into_iter().find(|field| {
+                keys::tests::Window::new(view::view(&launcher), sizes[0].1).show(field.id())
+            });
+            draw(&mut launcher, name, &at.map_or_else(|| act.id(), |at| at.id().to_owned()));
         }
         let json = r#"{"outcome":"done","did":"two-factor-begun","setting_up":{"from":"app",
             "key":"JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP",
             "address":"otpauth://totp/Example:anna?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Example"}}"#;
         answers(&mut launcher, "anna", Act::SetUp, json);
         assert!(launcher.account.setting_up.as_ref().is_some_and(|set| set.picture.is_some()));
-        draw(&mut launcher, "scan", 15);
+        draw(&mut launcher, "scan", Field::SetUp.id());
+        launcher.account.wrong = None;
+        let json = r#"{"outcome":"done","setting_up":{"from":"email","to":"player@example.org"}}"#;
+        answers(&mut launcher, "anna", Act::SetUp, json);
+        draw(&mut launcher, "mailed", Field::SetUp.id());
+
+        let more = r#","proving":"new@example.org","two_factor":{"from":"email","recovery":1}"#;
+        opened(&mut launcher, more);
+        draw(&mut launcher, "proving", Field::Proof.id());
+        let _ = launcher.update(Message::Account(Do::Unfold(Act::Delete)));
+        draw(&mut launcher, "delete-mailed", Field::Password.id());
+        let _ = launcher.update(Message::Account(Do::Unfold(Act::Recovery)));
+        draw(&mut launcher, "recovery", Field::Password.id());
+        let _ = launcher.update(Message::Account(Do::Unfold(Act::Name)));
+        type_in(&mut launcher, Field::Name, "taken");
+        let (why, others) = ("Another player has that name.".to_owned(), vec!["taken_".to_owned()]);
+        launcher.account.free = Some(account::Free::No { why, others });
+        draw(&mut launcher, "taken", Field::Name.id());
+        let codes = (0..8).map(|at| format!("ABCD-EFGH-{at:04}")).collect();
+        launcher.account.codes = codes;
+        draw(&mut launcher, "codes", "");
+        launcher.account.codes.clear();
+        opened(
+            &mut launcher,
+            r#","deleted_at":4000000000,
+                "restrictions":[{"what":"You cannot trade","ends":4000000000},
+                {"what":"You cannot chat","ends":null}]"#,
+        );
+        launcher.account.about.as_mut().unwrap().approved = false;
+        draw(&mut launcher, "held", "");
     }
 }
