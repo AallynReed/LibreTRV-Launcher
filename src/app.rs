@@ -412,7 +412,7 @@ impl Launcher {
         self.files = Files::Checking;
         let (agent, progress) = (self.agent.clone(), Arc::clone(&self.progress));
         work(move || {
-            let checked = files::list(&agent, &base, &build).and_then(|list| {
+            let look = |list: FileList| {
                 let lacking = files::missing(&list, &folder, every, &progress)?;
                 let lacks = Lacks {
                     files: lacking.len(),
@@ -420,7 +420,21 @@ impl Launcher {
                     all: lacking.len() == list.files.len(),
                 };
                 Ok((Arc::new(list), lacks))
-            });
+            };
+            let checked = match files::list(&agent, &base, &build) {
+                Ok(list) => {
+                    let checked = look(list);
+                    if let Ok((list, _)) = &checked {
+                        files::keep_list(&folder, list);
+                    }
+                    checked
+                }
+                // A whole game plays without the host of its files.
+                Err(why) => match files::kept_list(&folder, &build).map(look) {
+                    Some(Ok((list, lacks))) if lacks.files == 0 => Ok((list, lacks)),
+                    _ => Err(why),
+                },
+            };
             Message::Checked(checked)
         })
     }
@@ -772,7 +786,11 @@ impl Launcher {
             Message::SignedIn(answer) => return self.sign_in_answered(answer),
             Message::Folder(None) => {}
             Message::Folder(Some(folder)) => {
-                if let Err(why) = settings::may_hold_game(&folder) {
+                // A server that hands out no files plays from a game that is there.
+                let hands_out = self.info.as_ref().is_some_and(|info| info.files.is_some());
+                if let Err(why) = settings::may_hold_game(&folder)
+                    && hands_out
+                {
                     return self.fail(Place::Files, why);
                 }
                 self.settings.folder = Some(folder);
@@ -879,6 +897,7 @@ impl Launcher {
         let signed = match answer {
             Ok(signed) => *signed,
             Err(refused) => {
+                let ended = matches!(refused, Refused::Ended(_));
                 let why = match refused {
                     Refused::Failed(why) => why,
                     Refused::Code { mailed, wrong, why } => {
@@ -903,7 +922,6 @@ impl Launcher {
                         why
                     }
                 };
-                let ended = matches!(refused, Refused::Ended(_));
                 return self.fail(Place::SignIn, why).chain(operation::focus("password"));
             }
         };

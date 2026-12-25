@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,7 +17,7 @@ use crate::server;
 
 const LIST_MAX: u64 = 16 * 1024 * 1024;
 const WORKERS: usize = 8;
-const TRIES: usize = 3;
+const TRIES: u32 = 5;
 
 /// The launcher's own folder inside the game folder.
 const OWN: &str = ".libretrv";
@@ -82,6 +82,33 @@ pub fn launcher(agent: &Agent, base: &str) -> Option<(String, FileEntry)> {
     Some((version, file))
 }
 
+fn list_file(folder: &Path) -> PathBuf {
+    folder.join(OWN).join("list.json")
+}
+
+/// Keeps `list` for a start without the host of the files.
+pub fn keep_list(folder: &Path, list: &FileList) {
+    if let Ok(text) = serde_json::to_vec(list) {
+        let _ = fs::write(list_file(folder), text);
+    }
+}
+
+/// The list of `build` that was kept last.
+pub fn kept_list(folder: &Path, build: &str) -> Option<FileList> {
+    let list = serde_json::from_slice(&fs::read(list_file(folder)).ok()?).ok()?;
+    checked(list, build).ok()
+}
+
+/// In the launcher's own folder when the game around it was there first.
+const FOREIGN: &str = "found";
+
+/// Whether `folder` has a game that the launcher did not put there.
+pub fn is_foreign(folder: &Path) -> bool {
+    let own = folder.join(OWN);
+    let game = folder.join(crate::play::EXE).is_file();
+    own.join(FOREIGN).exists() || (game && !own.exists())
+}
+
 /// Fetches `file` to `to`.
 pub fn one(agent: &Agent, base: &str, file: &FileEntry, to: &Path) -> Result<(), String> {
     download(agent, base, file, to, &Progress::default())
@@ -123,6 +150,11 @@ pub fn missing<'a>(
     every: bool,
     progress: &Progress,
 ) -> Result<Vec<&'a FileEntry>, String> {
+    if is_foreign(folder) {
+        let own = folder.join(OWN);
+        let marked = fs::create_dir_all(&own).and_then(|()| fs::write(own.join(FOREIGN), ""));
+        marked.map_err(|error| cannot_write(&own, &error))?;
+    }
     let before = if every { Memory::new() } else { remembered(folder) };
     let now = Mutex::new(Memory::new());
     let lacking = Mutex::new(Vec::new());
@@ -228,17 +260,50 @@ fn download(
     part: &Path,
     progress: &Progress,
 ) -> Result<(), String> {
-    let mut last = String::new();
-    for _ in 0..TRIES {
+    let mut tried = 0;
+    loop {
         let mut counted = 0;
-        match attempt(agent, base, file, part, progress, &mut counted) {
+        let miss = match attempt(agent, base, file, part, progress, &mut counted) {
             Ok(()) => return Ok(()),
-            Err(error) if progress.stopped() => return Err(error),
-            Err(error) => last = error,
-        }
+            Err(miss) if progress.stopped() => return Err(miss.why),
+            Err(miss) => miss,
+        };
         progress.done.fetch_sub(counted, Ordering::Relaxed);
+        tried += 1;
+        if tried == TRIES || miss.again == Again::Never {
+            return Err(format!("{} could not be downloaded. {}", file.path, miss.why));
+        }
+        if miss.again == Again::Later {
+            let until = Instant::now() + Duration::from_secs(1 << (tried - 1));
+            while Instant::now() < until {
+                if progress.stopped() {
+                    return Err(STOPPED.to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
     }
-    Err(format!("{} could not be downloaded. {last}", file.path))
+}
+
+/// Whether another try may help.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Again {
+    Now,
+    /// After a pause, twice as long each time.
+    Later,
+    Never,
+}
+
+/// Why a try failed.
+struct Miss {
+    why: String,
+    again: Again,
+}
+
+impl Miss {
+    fn new(again: Again, why: impl Into<String>) -> Self {
+        Self { why: why.into(), again }
+    }
 }
 
 /// One try at `file`, going on from what `part` holds. `counted` is what it added to the progress.
@@ -249,8 +314,8 @@ fn attempt(
     part: &Path,
     progress: &Progress,
     counted: &mut u64,
-) -> Result<(), String> {
-    let writes = |error: io::Error| cannot_write(part, &error);
+) -> Result<(), Miss> {
+    let writes = |error: io::Error| Miss::new(Again::Now, cannot_write(part, &error));
     let mut hasher = Sha256::new();
     let mut have = 0;
     if let Ok(mut kept) = File::open(part) {
@@ -269,13 +334,21 @@ fn attempt(
         if have > 0 {
             asked = asked.header("Range", format!("bytes={have}-"));
         }
-        let answer = asked.call().map_err(|error| server::unreachable(&error))?;
+        let answer =
+            asked.call().map_err(|error| Miss::new(Again::Later, server::unreachable(&error)))?;
         match answer.status().as_u16() {
             206 if have > 0 => {}
             200 => (have, hasher) = (0, Sha256::new()),
             status => {
-                let _ = fs::remove_file(part);
-                return Err(format!("The server answered with error {status}."));
+                let again = match status {
+                    416 => {
+                        let _ = fs::remove_file(part);
+                        Again::Now
+                    }
+                    408 | 429 | 500.. => Again::Later,
+                    _ => Again::Never,
+                };
+                return Err(Miss::new(again, format!("The server answered with error {status}.")));
             }
         }
         let mut to = OpenOptions::new()
@@ -290,11 +363,11 @@ fn attempt(
         let mut chunk = vec![0; 64 * 1024];
         loop {
             if progress.stopped() {
-                return Err(STOPPED.to_owned());
+                return Err(Miss::new(Again::Never, STOPPED));
             }
-            let read = from
-                .read(&mut chunk)
-                .map_err(|error| format!("The download broke off: {error}."))?;
+            let read = from.read(&mut chunk).map_err(|error| {
+                Miss::new(Again::Later, format!("The download broke off: {error}."))
+            })?;
             if read == 0 {
                 break;
             }
@@ -308,11 +381,11 @@ fn attempt(
         count(have);
     }
     if have < file.size {
-        return Err("The download broke off.".into());
+        return Err(Miss::new(Again::Later, "The download broke off."));
     }
     if have != file.size || hex(&hasher.finalize()) != file.sha256 {
         let _ = fs::remove_file(part);
-        return Err("What arrived is not the right file.".into());
+        return Err(Miss::new(Again::Now, "What arrived is not the right file."));
     }
     Ok(())
 }
@@ -407,12 +480,22 @@ mod tests {
     /// Serves `bodies` by hash with ranges; each request's range is kept. `cut` ends the first
     /// answer after that many bytes.
     fn serve(bodies: Vec<Vec<u8>>, cut: Option<usize>) -> (String, Arc<Mutex<Vec<Option<usize>>>>) {
+        serve_busy(bodies, cut, false)
+    }
+
+    /// As [`serve`]; `busy` answers the second request with an error 503.
+    fn serve_busy(
+        bodies: Vec<Vec<u8>>,
+        cut: Option<usize>,
+        busy: bool,
+    ) -> (String, Arc<Mutex<Vec<Option<usize>>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&asked);
         std::thread::spawn(move || {
             let mut cut = cut;
+            let mut busy = busy;
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
                 let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
@@ -432,6 +515,11 @@ mod tests {
                         "HTTP/1.1 {status}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
                     )
                 };
+                if busy && lock(&log).len() == 2 {
+                    busy = false;
+                    stream.write_all(head("503 Busy", 0).as_bytes()).unwrap();
+                    continue;
+                }
                 let Some(body) = body else {
                     stream.write_all(head("404 Not Found", 0).as_bytes()).unwrap();
                     continue;
@@ -533,6 +621,50 @@ mod tests {
         let asked = lock(&asked).clone();
         assert_eq!(asked.len(), 2);
         assert!(asked[0].is_none() && asked[1].is_some_and(|from| from > 0));
+    }
+
+    #[test]
+    fn a_busy_server_costs_nothing_that_arrived() {
+        let dir = tempfile::tempdir().unwrap();
+        let body: Vec<u8> = (0..150_000_u32).map(|n| n as u8).collect();
+        let file = entry("big", &body);
+        let (base, asked) = serve_busy(vec![body.clone()], Some(100_000), true);
+        let progress = Progress::default();
+        fetch(&server::agent(), &base, dir.path(), &[&file], &progress).unwrap();
+        assert_eq!(fs::read(dir.path().join("big")).unwrap(), body);
+        let asked = lock(&asked).clone();
+        assert!(asked.len() == 3 && asked[1] == asked[2] && asked[2].is_some());
+    }
+
+    #[test]
+    fn a_game_that_was_there_first_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = FileList { build: "B".into(), files: vec![entry("x", b"x")] };
+        let check = |folder: &Path| missing(&list, folder, false, &Progress::default()).map(drop);
+        let game = |folder: &Path| {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join(crate::play::EXE), "game").unwrap();
+        };
+        let (own, other) = (dir.path().join("own"), dir.path().join("other"));
+        check(&own).unwrap();
+        game(&own);
+        check(&own).unwrap();
+        assert!(!is_foreign(&own));
+        game(&other);
+        assert!(is_foreign(&other));
+        check(&other).unwrap();
+        assert!(is_foreign(&other), "a check does not make it the launcher's");
+    }
+
+    #[test]
+    fn the_list_is_kept_for_its_build() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(OWN)).unwrap();
+        let list = FileList { build: "B".into(), files: vec![entry("x", b"x")] };
+        assert!(kept_list(dir.path(), "B").is_none());
+        keep_list(dir.path(), &list);
+        assert_eq!(kept_list(dir.path(), "B").unwrap().files, list.files);
+        assert!(kept_list(dir.path(), "C").is_none());
     }
 
     #[test]

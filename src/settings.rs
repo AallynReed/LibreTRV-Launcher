@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::server;
+use crate::{files, server};
 
 /// The file beside the launcher that holds the server's address, handed out with it.
 pub const SERVER_FILE: &str = "server.txt";
@@ -138,8 +138,8 @@ fn first_address(text: &str) -> Option<String> {
     server::address(line).ok()
 }
 
-/// Whether `folder` may hold this launcher's game. Glyph's and Steam's own copies may not: putting
-/// another version over them would break them.
+/// Whether `folder` may hold this launcher's game. Glyph's and Steam's own copies may not, nor any
+/// game that the launcher did not put there: putting another version over them would break them.
 pub fn may_hold_game(folder: &Path) -> Result<(), String> {
     let parts: Vec<String> = folder
         .components()
@@ -147,6 +147,9 @@ pub fn may_hold_game(folder: &Path) -> Result<(), String> {
         .collect();
     if parts.iter().any(|part| part == "glyph" || part == "steamapps") {
         return Err("That folder belongs to Glyph or Steam. Choose another one, so that your normal game stays as it is.".into());
+    }
+    if files::is_foreign(folder) {
+        return Err("The launcher did not put the game in that folder, so it changes nothing there. Choose an empty folder.".into());
     }
     Ok(())
 }
