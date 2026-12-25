@@ -30,7 +30,7 @@ const MAKE: &str = "  $link.TargetPath = $env:TRV_EXE
 }";
 
 const REMOVE: &str =
-    "  if ((Test-Path -LiteralPath $path) -and $link.TargetPath -eq $env:TRV_EXE) {
+    "  if ((Test-Path -LiteralPath $path) -and $env:TRV_EXE, $env:TRV_LONG -contains $link.TargetPath) {
     Remove-Item -LiteralPath $path
   }
 }";
@@ -95,7 +95,14 @@ pub fn remove_shortcuts(home: &Path, places: &str) -> Result<(), String> {
 }
 
 fn each_shortcut(job: &str, home: &Path, places: &str) -> Result<(), String> {
-    let given = [("TRV_EXE", home.as_os_str()), ("TRV_PLACES", places.as_ref())];
+    // Windows writes a short folder name such as RUNNER~1 out in the shortcut.
+    let long = home.canonicalize().unwrap_or_else(|_| home.to_owned());
+    let long = long.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+    let given = [
+        ("TRV_EXE", home.as_os_str()),
+        ("TRV_LONG", long.as_ref()),
+        ("TRV_PLACES", places.as_ref()),
+    ];
     pc::powershell(&format!("{EACH_SHORTCUT}{job}"), &given).map(drop)
 }
 
