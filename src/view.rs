@@ -108,6 +108,15 @@ pub fn plain<'a>(
     reach(button, on)
 }
 
+/// [`plain`] that the keyboard stays on while it cannot be pressed for a moment.
+pub fn steady<'a>(label: &'a str, press: Option<Message>) -> Part<'a> {
+    let button = button(iced::widget::text(label).size(15))
+        .padding([8, 16])
+        .style(look::plain_button)
+        .on_press_maybe(press);
+    reach(button, true)
+}
+
 /// [`plain`] that the keyboard is sent to by its `id`.
 pub fn plain_as(id: String, label: &str, press: Option<Message>) -> Part<'_> {
     let on = press.is_some();

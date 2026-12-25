@@ -1115,7 +1115,7 @@ impl Launcher {
         }
     }
 
-    fn update(&mut self, message: Message) -> Task<Message> {
+    pub fn update(&mut self, message: Message) -> Task<Message> {
         let before = (self.trouble.clone(), self.mods.trouble.clone(), self.shots.trouble.clone());
         let theme = self.info.as_ref().and_then(|info| info.theme.clone());
         let task = self.act(message);
@@ -1559,6 +1559,9 @@ impl Launcher {
             }
         };
         self.say("The game moved to another folder.");
+        if let Err(why) = mods::moved(&from, &to) {
+            self.mods.trouble = Some(why);
+        }
         self.settings.folder = Some(to.clone());
         // The old game goes only once the new place is written down.
         let old = match self.settings.save(&self.own) {

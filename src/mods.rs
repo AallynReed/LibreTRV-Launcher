@@ -1,18 +1,21 @@
 //! The Mods tab: the mods in the game folder, and more of them from the sites that Better Trove
 //! Tools knows. Its library does the work; here is what the tab shows and asks for.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError, mpsc};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use btt_core::ctx::{Dialog, Host};
+use btt_core::modfile::TroveMod;
 use iced::Task;
 use iced::widget::image::Handle;
 use serde_json::{Value, json};
 
 use crate::app::{self, work};
-use crate::look;
+use crate::{assign, files, look};
 
 const ANSWER_WITHIN: Duration = Duration::from_secs(400);
 const PICTURE_MAX: u64 = 8 * 1024 * 1024;
@@ -20,12 +23,55 @@ const PICTURE_MAX: u64 = 8 * 1024 * 1024;
 /// How many threads fetch a page's pictures.
 const PICTURE_JOBS: usize = 6;
 
+/// The longest header of a mod file that is read for its categories.
+const HEADER_MAX: u64 = 4 * 1024 * 1024;
+
+/// What is being worked on when it is every mod that is shown.
+const ALL: &str = "all";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Mine,
     Hub,
     Packs,
     Trovesaurus,
+}
+
+impl Page {
+    /// What the site sorts by, the first one unless another is picked: the words, and its name for
+    /// them.
+    pub fn sorts(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Mine => &[],
+            Self::Hub => &[
+                ("Popular", "popular"),
+                ("Downloads", "downloads"),
+                ("Updated", "recent"),
+                ("New", "new"),
+                ("Name", "title"),
+            ],
+            Self::Packs => &[
+                ("Downloads", "downloads"),
+                ("Updated", "recent"),
+                ("New", "new"),
+                ("Name", "title"),
+            ],
+            Self::Trovesaurus => &[
+                ("Popular", "hot"),
+                ("Downloads", "downloads_desc"),
+                ("Likes", "likes_desc"),
+                ("New", "date_desc"),
+            ],
+        }
+    }
+}
+
+/// How the mods in the game folder are sorted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sort {
+    Name,
+    Author,
+    Newest,
 }
 
 /// A mod in the game folder.
@@ -36,6 +82,11 @@ pub struct Mine {
     pub author: String,
     pub on: bool,
     pub workshop: bool,
+    /// It stays at its version.
+    pub locked: bool,
+    pub categories: Vec<String>,
+    /// When the file was last written.
+    pub changed: Option<SystemTime>,
     pub clashes: Vec<String>,
     pub picture: Option<Handle>,
 }
@@ -60,7 +111,7 @@ pub struct Found {
     /// How many mods a modpack has and how many variants, both 0 for a mod.
     pub mods: i64,
     pub variants: i64,
-    image: String,
+    pub image: String,
     pub picture: Option<Handle>,
 }
 
@@ -75,6 +126,8 @@ pub struct Variant {
 #[derive(Clone)]
 pub struct Listing {
     pub mods: Vec<Found>,
+    /// The categories that the site has.
+    pub categories: Vec<String>,
     pub page: i64,
     pub pages: i64,
 }
@@ -86,6 +139,12 @@ pub enum Message {
     Search,
     Turn(i64),
     Toggle(String),
+    /// Turns every mod that is shown on or off.
+    All(bool),
+    Lock(String, bool),
+    Sort(Sort),
+    Category(Option<String>),
+    SiteSort(&'static str),
     Update(String),
     UpdateAll,
     Remove(String),
@@ -107,6 +166,12 @@ pub struct Mods {
     pub page: Page,
     pub mine: Option<Vec<Mine>>,
     pub newer: HashMap<String, Newer>,
+    pub sort: Sort,
+    /// The category that is shown of the page, all without one.
+    pub category: Option<String>,
+    /// What the page's site sorts by.
+    pub site_sort: &'static str,
+    pub site_categories: Vec<String>,
     pub typed: String,
     pub listing: Option<Listing>,
     /// What is being worked on, by a mod's path or its id on a site.
@@ -130,6 +195,10 @@ impl Mods {
             page: Page::Mine,
             mine: None,
             newer: HashMap::new(),
+            sort: Sort::Name,
+            category: None,
+            site_sort: "",
+            site_categories: Vec::new(),
             typed: String::new(),
             listing: None,
             doing: HashSet::new(),
@@ -146,8 +215,9 @@ impl Mods {
     /// Reads the mods in `folder`, when the tab is opened.
     pub fn open(&mut self, folder: PathBuf) -> Task<app::Message> {
         if self.folder != folder {
-            let page = self.page;
-            *self = Self { page, search: self.search + 1, folder, ..Self::new() };
+            let (page, sort, site_sort) = (self.page, self.sort, self.site_sort);
+            let search = self.search + 1;
+            *self = Self { page, sort, site_sort, search, folder, ..Self::new() };
         }
         self.trouble = None;
         let found = if self.page != Page::Mine && self.listing.is_none() {
@@ -169,8 +239,67 @@ impl Mods {
         self.choosing = None;
         self.trouble = None;
         let (search, site) = (self.search, self.page);
-        let (words, folder) = (self.searched.clone(), self.folder.clone());
-        work(move || app::Message::Mods(Message::Found(search, find(site, page, &words, &folder))))
+        let asked = Asked {
+            page,
+            words: self.searched.clone(),
+            sort: self.site_sort,
+            category: self.category.clone().unwrap_or_default(),
+        };
+        let folder = self.folder.clone();
+        work(move || app::Message::Mods(Message::Found(search, find(site, &asked, &folder))))
+    }
+
+    /// The categories to pick from on the page that is open.
+    pub fn categories(&self) -> Vec<&str> {
+        if self.page != Page::Mine {
+            return self.site_categories.iter().map(String::as_str).collect();
+        }
+        let mut all = BTreeMap::new();
+        for name in self.mine.iter().flatten().flat_map(|entry| &entry.categories) {
+            all.entry(name.to_lowercase()).or_insert(name.as_str());
+        }
+        all.into_values().collect()
+    }
+
+    /// The mods in the game folder that are to be seen, as they are sorted.
+    pub fn shown(&self) -> Vec<&Mine> {
+        let fits = |entry: &&Mine| {
+            self.category.as_ref().is_none_or(|category| {
+                entry.categories.iter().any(|one| one.eq_ignore_ascii_case(category))
+            })
+        };
+        let mut shown: Vec<&Mine> = self.mine.iter().flatten().filter(fits).collect();
+        match self.sort {
+            // As they were read.
+            Sort::Name => {}
+            Sort::Author => shown.sort_by_key(|entry| entry.author.to_lowercase()),
+            Sort::Newest => shown.sort_by_key(|entry| std::cmp::Reverse(entry.changed)),
+        }
+        shown
+    }
+
+    /// Whether the mod with this path or id is being worked on.
+    pub fn is_busy(&self, key: &str) -> bool {
+        self.doing.contains(key) || self.doing.contains(ALL)
+    }
+
+    /// The mods that are shown and that turning all of them on or off would change.
+    pub fn to_turn(&self, on: bool) -> Vec<String> {
+        let other = self.shown().into_iter().filter(|entry| entry.on != on);
+        other.map(|entry| entry.path.clone()).collect()
+    }
+
+    /// Turns the mods with these paths on or off.
+    pub fn turn(&mut self, paths: Vec<String>, on: bool) -> Task<app::Message> {
+        if paths.is_empty() || !self.doing.is_empty() {
+            return Task::none();
+        }
+        self.change(ALL.into(), move |folder| turn(folder, &paths, on).map(|()| None))
+    }
+
+    fn locked(&self) -> Vec<PathBuf> {
+        let locked = self.mine.iter().flatten().filter(|entry| entry.locked);
+        locked.map(|entry| PathBuf::from(&entry.path)).collect()
     }
 
     /// Runs `job` for `key` unless it already runs.
@@ -211,6 +340,9 @@ impl Mods {
                 self.trouble = None;
                 self.typed.clear();
                 self.searched.clear();
+                self.category = None;
+                self.site_categories.clear();
+                self.site_sort = page.sorts().first().map_or("", |(_, name)| name);
                 if page != Page::Mine {
                     return self.find(1);
                 }
@@ -225,6 +357,27 @@ impl Mods {
                 return self.change(path.clone(), move |folder| {
                     quiet(&call("toggle_mod", vec![json!(folder), json!(path)]))
                 });
+            }
+            Message::All(on) => {
+                let paths = self.to_turn(on);
+                return self.turn(paths, on);
+            }
+            Message::Lock(path, lock) => {
+                return self.change(path.clone(), move |folder| {
+                    let args = vec![json!(folder), json!(path), json!(lock)];
+                    quiet(&call("set_mod_update_lock", args))
+                });
+            }
+            Message::Sort(sort) => self.sort = sort,
+            Message::Category(category) => {
+                self.category = category;
+                if self.page != Page::Mine {
+                    return self.find(1);
+                }
+            }
+            Message::SiteSort(sort) => {
+                self.site_sort = sort;
+                return self.find(1);
             }
             Message::Update(path) => return self.update_one(path),
             Message::UpdateAll => {
@@ -255,14 +408,16 @@ impl Mods {
                 });
             }
             Message::Get(id) => {
-                let site = self.page;
+                let (site, locked) = (self.page, self.locked());
                 return self.change(id.clone(), move |folder| match site {
-                    Page::Trovesaurus => quiet(&asked(
-                        "install_trovesaurus_mod",
-                        vec![json!(folder), json!(id)],
-                        "receive_install_result",
-                        &id,
-                    )),
+                    Page::Trovesaurus => keeping(folder, &locked, || {
+                        quiet(&asked(
+                            "install_trovesaurus_mod",
+                            vec![json!(folder), json!(id)],
+                            "receive_install_result",
+                            &id,
+                        ))
+                    }),
                     _ => quiet(&call(
                         "install_mods_hub_mod_sync",
                         vec![json!(folder), json!(id), Value::Null],
@@ -283,7 +438,10 @@ impl Mods {
             }
             Message::GetPack(id, Some(variant)) => {
                 self.choosing = None;
-                return self.change(id.clone(), move |folder| pack(folder, &id, &variant));
+                let locked = self.locked();
+                return self.change(id.clone(), move |folder| {
+                    keeping(folder, &locked, || pack(folder, &id, &variant))
+                });
             }
             Message::Variants(id, found) => {
                 self.doing.remove(&id);
@@ -302,8 +460,14 @@ impl Mods {
 
             Message::Mine(Ok(mine)) => {
                 self.mine = Some(mine);
-                let folder = self.folder.clone();
-                return work(move || app::Message::Mods(Message::Newer(newer(&folder))));
+                let there = |category: &String| {
+                    self.categories().iter().any(|one| one.eq_ignore_ascii_case(category))
+                };
+                if self.page == Page::Mine && !self.category.as_ref().is_some_and(there) {
+                    self.category = None;
+                }
+                let (folder, locked) = (self.folder.clone(), self.locked());
+                return work(move || app::Message::Mods(Message::Newer(newer(&folder, &locked))));
             }
             Message::Mine(Err(why)) => {
                 self.mine.get_or_insert_default();
@@ -311,7 +475,8 @@ impl Mods {
             }
             Message::Newer(newer) => self.newer = newer,
             Message::Found(search, found) if search == self.search => match found {
-                Ok(listing) => {
+                Ok(mut listing) => {
+                    self.site_categories = std::mem::take(&mut listing.categories);
                     let wanted: Vec<_> = listing
                         .mods
                         .iter()
@@ -387,6 +552,9 @@ fn mine(folder: &Path) -> Result<Vec<Mine>, String> {
             author: text(&entry["author"]),
             on: entry["status"] == "enabled",
             workshop: entry["workshop"] == true,
+            locked: entry["locked"] == true,
+            categories: categories(Path::new(&text(&entry["path"]))),
+            changed: fs::metadata(text(&entry["path"])).and_then(|about| about.modified()).ok(),
             clashes: items(&entry["conflicts_with"])
                 .iter()
                 .filter(|other| other["enabled"] == true)
@@ -402,7 +570,138 @@ fn mine(folder: &Path) -> Result<Vec<Mine>, String> {
     Ok(mine)
 }
 
-fn newer(folder: &Path) -> HashMap<String, Newer> {
+/// The categories that a mod file names itself; none for a `.zip`, which has no place for them.
+fn categories(file: &Path) -> Vec<String> {
+    let read = || {
+        let mut from = fs::File::open(file).ok()?;
+        let mut size = [0; 8];
+        from.read_exact(&mut size).ok()?;
+        let rest = u64::from_le_bytes(size).checked_sub(8).filter(|rest| *rest < HEADER_MAX)?;
+        let mut header = size.to_vec();
+        from.take(rest).read_to_end(&mut header).ok()?;
+        TroveMod::read_tmod(file, header, true).ok()
+    };
+    let is_mod = assign::name(file).is_some_and(|name| name.to_lowercase().ends_with(".tmod"));
+    let all = if is_mod { read().map(|one| one.tags()).unwrap_or_default() } else { Vec::new() };
+    all.iter().take(10).map(|name| look::short(name, 24)).collect()
+}
+
+/// The categories that `site` has.
+fn site_categories(site: Page) -> Vec<String> {
+    match site {
+        Page::Hub => {
+            let answer = call("get_mods_hub_categories", Vec::new());
+            items(&answer["categories"]).iter().map(|entry| text(&entry["name"])).collect()
+        }
+        Page::Trovesaurus => {
+            let list = btt_core::paths::get_cache_root().join("mods_all.json");
+            let read = fs::read(list).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            kinds(&read.unwrap_or(Value::Null)["data"])
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The kinds of the mods in Trovesaurus' list.
+fn kinds(list: &Value) -> Vec<String> {
+    let mut all = BTreeMap::new();
+    let each: Box<dyn Iterator<Item = &Value>> = match list {
+        Value::Object(list) => Box::new(list.values()),
+        list => Box::new(items(list).iter()),
+    };
+    for entry in each {
+        let kind = look::short(&text(&entry["type"]), 24);
+        if !kind.is_empty() {
+            all.entry(kind.to_lowercase()).or_insert(kind);
+        }
+    }
+    all.into_values().take(40).collect()
+}
+
+/// Turns the mods with these paths on or off; which ones could not be, when some could not.
+pub fn turn(folder: &Path, paths: &[String], on: bool) -> Result<(), String> {
+    let answer = call("set_mods_enabled", vec![json!(folder), json!(paths), json!(on)]);
+    told(&answer)?;
+    turned(&answer, on)
+}
+
+fn turned(answer: &Value, on: bool) -> Result<(), String> {
+    let on = if on { "on" } else { "off" };
+    let failed = items(&answer["failed"]).iter().map(|entry| {
+        let name = assign::name(Path::new(&text(&entry["path"]))).unwrap_or_default();
+        format!("{name} could not be turned {on}: {}", text(&entry["error"]))
+    });
+    let failed: Vec<String> = failed.collect();
+    if failed.is_empty() { Ok(()) } else { Err(failed.join(" ")) }
+}
+
+/// Runs `job` and puts back every one of the `locked` files that it changed.
+fn keeping(
+    folder: &Path,
+    locked: &[PathBuf],
+    job: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
+    static NEXT: Mutex<u64> = Mutex::new(0);
+    if locked.is_empty() {
+        return job();
+    }
+    let number = {
+        let mut next = files::lock(&NEXT);
+        *next += 1;
+        *next
+    };
+    let safe = folder.join(files::OWN).join(format!("locked-{number}"));
+    let failed = |error: std::io::Error| format!("The locked mods could not be kept: {error}.");
+    let _ = fs::remove_dir_all(&safe);
+    fs::create_dir_all(&safe).map_err(failed)?;
+    let kept = |number: usize| safe.join(number.to_string());
+    for (number, file) in locked.iter().enumerate() {
+        fs::copy(file, kept(number)).map_err(failed)?;
+    }
+    let done = job();
+    let mut stayed = Vec::new();
+    for (number, file) in locked.iter().enumerate() {
+        let same = fs::read(file).ok() == fs::read(kept(number)).ok();
+        if !same {
+            fs::copy(kept(number), file).map_err(failed)?;
+            stayed.push(assign::name(file).unwrap_or_default());
+        }
+    }
+    let _ = fs::remove_dir_all(safe);
+    let said = done?;
+    if stayed.is_empty() {
+        return Ok(said);
+    }
+    let stay = format!("Locked, so not changed: {}.", stayed.join(", "));
+    Ok(Some(said.map_or_else(|| stay.clone(), |said| format!("{said} {stay}"))))
+}
+
+/// Takes the locks of the mods along when the game moves from one folder to another.
+pub fn moved(from: &Path, to: &Path) -> Result<(), String> {
+    let file = btt_core::paths::get_app_data_dir().join("mod_locks.json");
+    let Ok(bytes) = fs::read(&file) else { return Ok(()) };
+    let failed = |why: &dyn std::fmt::Display| format!("The locks of the mods are lost: {why}.");
+    let locks: Value = serde_json::from_slice(&bytes).map_err(|error| failed(&error))?;
+    let locks = serde_json::to_vec_pretty(&moved_locks(locks, from, to));
+    fs::write(file, locks.map_err(|error| failed(&error))?).map_err(|error| failed(&error))
+}
+
+/// `locks`, which are by game folder, with those of `from` and the folders in it now under `to`.
+fn moved_locks(locks: Value, from: &Path, to: &Path) -> Value {
+    let small = |path: &Path| path.display().to_string().to_lowercase();
+    let (from, to) = (small(from), small(to));
+    let Value::Object(locks) = locks else { return locks };
+    let moved = locks.into_iter().map(|(folder, names)| {
+        let inside = folder.strip_prefix(&from);
+        match inside.filter(|rest| rest.is_empty() || rest.starts_with(['\\', '/'])) {
+            Some(rest) => (format!("{to}{rest}"), names),
+            None => (folder, names),
+        }
+    });
+    Value::Object(moved.collect())
+}
+
+fn newer(folder: &Path, locked: &[PathBuf]) -> HashMap<String, Newer> {
     let answer = call("check_mod_updates", vec![json!(folder), json!(false)]);
     let paths = answer["updates"].as_object().into_iter().flatten();
     let mut newer: HashMap<_, _> =
@@ -414,27 +713,37 @@ fn newer(folder: &Path) -> HashMap<String, Newer> {
             newer.insert(path.clone(), Newer { hub });
         }
     }
+    newer.retain(|path, _| !locked.iter().any(|file| file == Path::new(path)));
     newer
 }
 
-fn find(site: Page, page: i64, words: &str, folder: &Path) -> Result<Listing, String> {
+/// What is asked of a site.
+struct Asked {
+    page: i64,
+    words: String,
+    sort: &'static str,
+    category: String,
+}
+
+fn find(site: Page, want: &Asked, folder: &Path) -> Result<Listing, String> {
     static NEXT: Mutex<u64> = Mutex::new(0);
     let token = {
         let mut next = NEXT.lock().unwrap_or_else(PoisonError::into_inner);
         *next += 1;
         next.to_string()
     };
-    let (name, reply, sort) = match site {
-        Page::Trovesaurus => ("get_trovesaurus_mods", "receive_trovesaurus_mods", "hot"),
-        Page::Packs => ("get_modpacks", "receive_modpacks", "downloads"),
-        _ => ("get_mods_hub_mods", "receive_mods_hub_mods", "popular"),
+    let (name, reply) = match site {
+        Page::Trovesaurus => ("get_trovesaurus_mods", "receive_trovesaurus_mods"),
+        Page::Packs => ("get_modpacks", "receive_modpacks"),
+        _ => ("get_mods_hub_mods", "receive_mods_hub_mods"),
     };
+    let Asked { page, words, sort, category } = want;
     let args = match site {
         Page::Packs => vec![json!(page), json!(words), json!(sort), json!(token)],
         _ => vec![
             json!(page),
             json!(words),
-            json!(""),
+            json!(category),
             json!(sort),
             json!(folder),
             json!(token),
@@ -443,7 +752,7 @@ fn find(site: Page, page: i64, words: &str, folder: &Path) -> Result<Listing, St
     };
     let answer = asked(name, args, reply, &token);
     told(&answer)?;
-    Ok(listing(&answer))
+    Ok(Listing { categories: site_categories(site), ..listing(&answer) })
 }
 
 fn listing(answer: &Value) -> Listing {
@@ -468,6 +777,7 @@ fn listing(answer: &Value) -> Listing {
     });
     Listing {
         mods: found.collect(),
+        categories: Vec::new(),
         page: answer["page"].as_i64().unwrap_or(1),
         pages: answer["max_pages"].as_i64().unwrap_or(1),
     }
@@ -633,7 +943,7 @@ impl Host for Window {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -676,6 +986,98 @@ mod tests {
         assert!(told(&Value::Null).is_err());
     }
 
+    /// A mod of the game folder as the tab has it.
+    pub fn one(name: &str, author: &str, categories: &[&str]) -> Mine {
+        Mine {
+            path: format!("{name}.tmod"),
+            name: name.into(),
+            author: author.into(),
+            on: true,
+            workshop: false,
+            locked: false,
+            categories: categories.iter().map(|&one| one.into()).collect(),
+            changed: None,
+            clashes: Vec::new(),
+            picture: None,
+        }
+    }
+
+    #[test]
+    fn mods_are_sorted_and_picked_by_category() {
+        let day = |number| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(number));
+        let mut mods = Mods::new();
+        mods.mine = Some(vec![
+            Mine { changed: day(2), ..one("Axe", "Zed", &["Costumes"]) },
+            Mine { changed: day(3), on: false, ..one("Bow", "amy", &["GUI", "costumes"]) },
+            Mine { changed: day(1), ..one("Cap", "Bob", &[]) },
+        ]);
+        let names = |mods: &Mods| -> Vec<String> {
+            mods.shown().into_iter().map(|entry| entry.name.clone()).collect()
+        };
+        assert_eq!((mods.categories(), names(&mods).len()), (vec!["Costumes", "GUI"], 3));
+        let _ = mods.update(Message::Sort(Sort::Author));
+        assert_eq!(names(&mods), ["Bow", "Cap", "Axe"]);
+        let _ = mods.update(Message::Sort(Sort::Newest));
+        assert_eq!(names(&mods), ["Bow", "Axe", "Cap"]);
+        let _ = mods.update(Message::Category(Some("Costumes".into())));
+        assert_eq!(names(&mods), ["Bow", "Axe"]);
+        assert_eq!(mods.to_turn(true), ["Bow.tmod"]);
+        assert_eq!(mods.to_turn(false), ["Axe.tmod"], "Cap is not shown");
+    }
+
+    #[test]
+    fn a_mod_names_its_categories() {
+        use btt_core::modfile::format::write_container;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Hat.tmod.disabled");
+        let bytes = write_container(1, &[("title", "Hat"), ("tags", "Costumes, GUI,")], &[]);
+        fs::write(&file, bytes.unwrap()).unwrap();
+        assert_eq!(categories(&file), ["Costumes", "GUI"]);
+        fs::write(&file, u64::MAX.to_le_bytes()).unwrap();
+        assert!(categories(&file).is_empty());
+        let list = json!([{ "type": "Mount" }, { "type": "" }, { "type": "mount" }]);
+        assert_eq!(kinds(&list), ["Mount"]);
+        assert_eq!(kinds(&json!({ "7": { "type": "Class" } })), ["Class"]);
+    }
+
+    #[test]
+    fn a_locked_mod_stays_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (locked, gone) = (dir.path().join("Hat.tmod"), dir.path().join("Cap.tmod.disabled"));
+        fs::write(&locked, "old").unwrap();
+        fs::write(&gone, "cap").unwrap();
+        let files = [locked.clone(), gone.clone()];
+        let done = keeping(dir.path(), &files, || {
+            fs::write(&locked, "new").unwrap();
+            fs::remove_file(&gone).unwrap();
+            Ok(Some("Done.".into()))
+        });
+        let said = "Done. Locked, so not changed: Hat.tmod, Cap.tmod.";
+        assert_eq!(done, Ok(Some(said.to_owned())));
+        assert_eq!(fs::read(&locked).unwrap(), b"old");
+        assert_eq!(fs::read(&gone).unwrap(), b"cap");
+        assert_eq!(keeping(dir.path(), &files, || Ok(None)), Ok(None));
+        assert!(fs::read_dir(dir.path().join(files::OWN)).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn locks_move_along_with_the_game() {
+        let locks =
+            json!({ "d:\\game": ["a"], "d:\\game\\accounts\\x game": ["b"], "d:\\games": ["c"] });
+        let moved = moved_locks(locks, Path::new("D:\\Game"), Path::new("E:\\New"));
+        let wanted =
+            json!({ "e:\\new": ["a"], "e:\\new\\accounts\\x game": ["b"], "d:\\games": ["c"] });
+        assert_eq!(moved, wanted);
+    }
+
+    #[test]
+    fn what_could_not_be_turned_is_named() {
+        let answer =
+            json!({ "failed": [{ "path": "C:/mods/Hat.tmod.disabled", "error": "Why." }] });
+        assert_eq!(turned(&answer, true), Err("Hat.tmod could not be turned on: Why.".into()));
+        assert_eq!(turned(&json!({ "failed": [] }), false), Ok(()));
+    }
+
     /// Goes to the real sites, with `APPDATA` and `TRV_PICTURES` set to throwaway folders.
     #[test]
     #[ignore = "needs the network"]
@@ -691,7 +1093,14 @@ mod tests {
             (Page::Trovesaurus, "", "trovesaurus"),
             (Page::Packs, "", "packs"),
         ] {
-            let mut found = find(site, 1, words, &folder).unwrap();
+            let want = |words: &str| Asked {
+                page: 1,
+                words: words.into(),
+                sort: site.sorts()[0].1,
+                category: String::new(),
+            };
+            let mut found = find(site, &want(words), &folder).unwrap();
+            println!("{picture}: {:?}", found.categories);
             assert!(!found.mods.is_empty(), "{picture}");
             let wanted = found.mods.iter().take(6).map(|one| (one.id.clone(), one.image.clone()));
             let pictures = pictures(wanted.collect());
@@ -733,7 +1142,7 @@ mod tests {
         std::fs::write(mods.join("own.tmod"), "own").unwrap();
         remove(&folder, &mods.join("own.tmod")).unwrap();
         assert!(!mods.join("own.tmod").exists());
-        println!("newer: {}", newer(&folder).len());
+        println!("newer: {}", newer(&folder, &[]).len());
         launcher.mods.page = Page::Mine;
         launcher.mods.mine = Some(after.clone());
         press(&mut launcher, "", "mine");
@@ -742,6 +1151,8 @@ mod tests {
         assert_eq!(mine(&folder).unwrap().len(), before.len() - 1);
         told(&call("undo_delete_mod", vec![answer["undo_token"].clone()])).unwrap();
         assert_eq!(mine(&folder).unwrap().len(), before.len());
-        assert!(find(Page::Hub, 1, "radar", &folder).unwrap().mods.len() > 1);
+        let (words, category) = ("radar".to_owned(), "Radar".to_owned());
+        let want = Asked { page: 1, words, sort: "title", category };
+        assert!(find(Page::Hub, &want, &folder).unwrap().mods.len() > 1);
     }
 }

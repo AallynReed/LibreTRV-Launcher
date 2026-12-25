@@ -8,9 +8,9 @@ use iced::{Alignment, ContentFit, Length};
 use crate::app::{Launcher, Message};
 use crate::keys::reach;
 use crate::look::{self, strong, words};
-use crate::mods::{Found, Message as Do, Mine, Mods, Page};
+use crate::mods::{Found, Message as Do, Mine, Mods, Page, Sort};
 use crate::play;
-use crate::view::{Part, link, plain, tab};
+use crate::view::{Part, hint, link, plain, steady, tab};
 use crate::{account_view, assign};
 
 pub fn view(app: &Launcher) -> Part<'_> {
@@ -33,6 +33,7 @@ pub fn view(app: &Launcher) -> Part<'_> {
     column![]
         .push(whose(app))
         .push(head(mods))
+        .push(sorting(mods))
         .push(
             (!app.games.is_empty()).then(|| {
                 words("Changes show up the next time the game starts.", 14.0, look::INK_2)
@@ -65,13 +66,19 @@ fn whose(app: &Launcher) -> Option<Part<'_>> {
             Message::ModsOf(Some(name.to_owned())),
         ));
     }
-    let bar = scrollable::Scrollbar::new().width(4).scroller_width(4);
-    let tabs = scrollable(tabs).direction(scrollable::Direction::Horizontal(bar));
     let back = of
         .filter(|name| app.has_own_mods(name))
         .map(|name| link("Use the shared mods instead", Message::OwnMods(name.to_owned(), false)));
-    let whole = row![container(tabs).width(Length::Fill)].push(back).spacing(16);
+    let whole = row![sideways(tabs)].push(back).spacing(16);
     Some(whole.align_y(Alignment::Center).into())
+}
+
+/// `tabs` in one line, which scrolls when the window is too narrow for them.
+fn sideways<'a>(tabs: impl Into<Part<'a>>) -> Part<'a> {
+    let bar = scrollable::Scrollbar::new().width(4).scroller_width(4);
+    let line = scrollable(container(tabs).padding(iced::Padding::new(3.0).bottom(9)));
+    let line = line.direction(scrollable::Direction::Horizontal(bar)).style(look::scroll);
+    container(line).width(Length::Fill).into()
 }
 
 /// The tab of an account that plays with the shared mods.
@@ -114,16 +121,54 @@ fn head(mods: &Mods) -> Part<'_> {
                 .padding([8, 12])
                 .size(15)
                 .style(look::field)
-                .width(Length::Fixed(280.0));
+                .width(Length::Fill);
+            let field = container(field).width(Length::Fill).max_width(280.0);
             let search = plain("Search", Some(Message::Mods(Do::Search)));
-            Some(row![field, search].spacing(10).into())
+            let whole = row![space::horizontal().width(Length::Shrink), field, search];
+            Some(container(whole.spacing(10)).align_right(Length::Fill).into())
         }
     };
-    row![pages.spacing(6), space::horizontal()]
+    let gap = (mods.page == Page::Mine).then(space::horizontal);
+    row![pages.spacing(6)]
+        .push(gap)
         .push(right)
         .height(Length::Fixed(40.0))
         .align_y(Alignment::Center)
         .into()
+}
+
+/// How the page is sorted, and the categories to pick from.
+fn sorting(mods: &Mods) -> Part<'_> {
+    let mut line = row![words("Sort by", 13.0, look::INK_2)].spacing(4).align_y(Alignment::Center);
+    if mods.page == Page::Mine {
+        for (label, sort) in
+            [("Name", Sort::Name), ("Author", Sort::Author), ("Newest", Sort::Newest)]
+        {
+            line = line.push(tab(label, mods.sort == sort, Message::Mods(Do::Sort(sort))));
+        }
+    }
+    for &(label, sort) in mods.page.sorts() {
+        line = line.push(tab(label, mods.site_sort == sort, Message::Mods(Do::SiteSort(sort))));
+    }
+    let categories = mods.categories();
+    if !categories.is_empty() {
+        let pick = |category: Option<String>| Message::Mods(Do::Category(category));
+        let none = mods.category.is_none();
+        line = line.push(space().width(12)).push(words("Show", 13.0, look::INK_2));
+        line = line.push(tab("All", none, pick(None)));
+        for category in categories {
+            let shown =
+                mods.category.as_ref().is_some_and(|one| one.eq_ignore_ascii_case(category));
+            line = line.push(tab(category.to_owned(), shown, pick(Some(category.to_owned()))));
+        }
+    }
+    let turn = |label, on: bool| {
+        let some = mods.doing.is_empty() && !mods.to_turn(on).is_empty();
+        steady(label, some.then_some(Message::Mods(Do::All(on))))
+    };
+    let mine = mods.page == Page::Mine && mods.mine.as_ref().is_some_and(|mine| !mine.is_empty());
+    let turns = mine.then(|| row![turn("All on", true), turn("All off", false)].spacing(8));
+    row![sideways(line)].push(turns).spacing(16).align_y(Alignment::Center).into()
 }
 
 fn mine(mods: &Mods, accounts: bool) -> Part<'_> {
@@ -135,11 +180,11 @@ fn mine(mods: &Mods, accounts: bool) -> Part<'_> {
             "No mods yet. Find some under Mods hub or Trovesaurus, or drop mod files here.",
         );
     }
-    list(mine.iter().map(|entry| my_row(mods, entry, accounts)))
+    list(mods.shown().into_iter().map(|entry| my_row(mods, entry, accounts)))
 }
 
 fn my_row<'a>(mods: &'a Mods, entry: &'a Mine, accounts: bool) -> Part<'a> {
-    let busy = mods.doing.contains(&entry.path);
+    let busy = mods.is_busy(&entry.path);
     let act = |what: Do| (!busy).then_some(Message::Mods(what));
     let under = match entry.clashes.as_slice() {
         clashes if entry.on && !clashes.is_empty() => {
@@ -147,24 +192,35 @@ fn my_row<'a>(mods: &'a Mods, entry: &'a Mine, accounts: bool) -> Part<'a> {
         }
         _ => words(format!("by {}", entry.author), 13.0, look::INK_2),
     };
-    let mut buttons = row![].spacing(8).align_y(Alignment::Center);
-    if mods.newer.contains_key(&entry.path) {
+    let update = mods.newer.contains_key(&entry.path).then(|| {
         let label = if busy { "Working" } else { "Update" };
-        buttons = buttons.push(plain(label, act(Do::Update(entry.path.clone()))));
-    }
-    if accounts && !entry.workshop && !busy {
-        buttons = buttons.push(link("Accounts", Message::AssignMod(entry.path.clone())));
-    }
+        steady(label, act(Do::Update(entry.path.clone())))
+    });
+    let accounts = (accounts && !entry.workshop)
+        .then(|| link("Accounts", Message::AssignMod(entry.path.clone())));
     let label = if entry.on { "Turn off" } else { "Turn on" };
-    buttons = buttons.push(plain(label, act(Do::Toggle(entry.path.clone()))));
+    let toggle = steady(label, act(Do::Toggle(entry.path.clone())));
+    let mut buttons = row![].push(update).push(accounts);
     if entry.workshop {
-        buttons = buttons.push(words("From Steam", 13.0, look::INK_2));
+        buttons = buttons.push(toggle).push(words("From Steam", 13.0, look::INK_2));
     } else {
-        buttons = buttons.push(plain("Remove", act(Do::Remove(entry.path.clone()))));
+        let (label, does) = if entry.locked {
+            ("Unlock", "Let this mod be updated again")
+        } else {
+            ("Lock", "Keep this version: the mod is not updated")
+        };
+        let lock = link(label, Message::Mods(Do::Lock(entry.path.clone(), !entry.locked)));
+        let remove = steady("Remove", act(Do::Remove(entry.path.clone())));
+        buttons = buttons.push(hint(lock, does)).push(toggle).push(remove);
     }
+    let buttons = buttons.spacing(10).align_y(Alignment::Center);
     let ink = if entry.on { look::INK } else { look::INK_2 };
     let name = strong(entry.name.as_str(), 16.0).style(look::ink(ink));
-    let name = row![name].push((!entry.on).then(|| words("Off", 13.0, look::INK_2))).spacing(10);
+    let name = row![name]
+        .push((!entry.on).then(|| words("Off", 13.0, look::INK_2)))
+        .push(entry.locked.then(|| words("Locked", 13.0, look::MARK)))
+        .spacing(10)
+        .align_y(Alignment::Center);
     line(entry.picture.as_ref(), column![name, under], buttons.into())
 }
 
@@ -305,7 +361,93 @@ fn thousands(number: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use iced::Size;
+
     use super::*;
+    use crate::app::tests::{press, ready};
+    use crate::keys::tests::Window;
+    use crate::mods::tests::one;
+    use crate::{settings, view as window};
+
+    /// Draws the window as it is at its least and with large text, in dark and in light.
+    fn draw(launcher: &mut Launcher, name: &str) {
+        let sizes = [("least", Size::new(820.0, 580.0)), ("large-text", Size::new(820.0, 512.0))];
+        for (shade, word) in [(settings::Shade::Dark, "dark"), (settings::Shade::Light, "light")] {
+            let _ = launcher.update(Message::Shade(shade));
+            let theme = launcher.theme.clone();
+            for (kind, size) in sizes {
+                Window::new(window::view(launcher), size)
+                    .save(&theme, &format!("mods-{name}-{word}-{kind}"));
+            }
+        }
+    }
+
+    /// A launcher on the Mods tab with three mods.
+    fn with_mods(own: &std::path::Path) -> Launcher {
+        let mut launcher = ready(own);
+        launcher.mods_open = true;
+        launcher.mods.mine = Some(vec![
+            Mine { locked: true, ..one("Better Health Bars", "amy", &["GUI"]) },
+            Mine { on: false, ..one("Crystal Wings of the Quiet Sky", "Bob", &["Wings"]) },
+            one("Dragon", "Zed", &["Dragons", "Costumes"]),
+        ]);
+        launcher
+    }
+
+    #[test]
+    fn the_installed_mods_fit_every_window() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = with_mods(own.path());
+        draw(&mut launcher, "mine");
+        press(&mut launcher, "Author", "mods-mine-wide");
+        assert!(launcher.mods.sort == Sort::Author);
+        press(&mut launcher, "Wings", "mods-author");
+        assert_eq!(launcher.mods.shown().len(), 1);
+        let size = Size::new(1000.0, 640.0);
+        let stops = Window::new(window::view(&launcher), size).stops(false);
+        press(&mut launcher, "All", "mods-category");
+        let all = Window::new(window::view(&launcher), size).stops(false);
+        // Lock, turn and remove of two more.
+        assert_eq!(all - stops, 6);
+    }
+
+    #[test]
+    fn a_site_is_sorted_and_picked_by_category() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = with_mods(own.path());
+        let entry = crate::mods::Found {
+            id: "amy/wings".into(),
+            name: "Crystal Wings".into(),
+            author: "amy".into(),
+            summary: "Wings that glow.".into(),
+            downloads: 1234,
+            installed: false,
+            outdated: false,
+            variants: 0,
+            mods: 0,
+            link: Some("https://example.org".into()),
+            image: String::new(),
+            picture: None,
+        };
+        let categories = Vec::new();
+        launcher.mods.page = Page::Hub;
+        launcher.mods.site_sort = "popular";
+        launcher.mods.site_categories = vec!["Costumes".into(), "GUI".into(), "Wings".into()];
+        launcher.mods.listing =
+            Some(crate::mods::Listing { mods: vec![entry], page: 1, pages: 1, categories });
+        draw(&mut launcher, "hub");
+        let size = Size::new(1000.0, 640.0);
+        let mut window = Window::new(window::view(&launcher), size);
+        for _ in 0..30 {
+            window.tab(false);
+            window.tap(iced::keyboard::key::Named::Space);
+        }
+        let picked = |wanted: fn(&Do) -> bool| {
+            window.messages.iter().any(|one| matches!(one, Message::Mods(one) if wanted(one)))
+        };
+        assert!(picked(|one| matches!(one, Do::SiteSort("downloads"))));
+        assert!(picked(|one| matches!(one, Do::Category(Some(name)) if name == "GUI")));
+    }
 
     #[test]
     fn numbers_read_well() {
