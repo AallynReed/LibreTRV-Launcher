@@ -188,8 +188,9 @@ pub fn view<'a>(app: &'a Launcher, asked: &'a Assign) -> Part<'a> {
         let place = Some(account.to_owned());
         let own = app.has_own_mods(account);
         let on = asked.picked.contains(&place) || (shared && !own);
+        let account = app.label(account);
         let label = if own {
-            account.to_owned()
+            account
         } else if shared {
             format!("{account}, through the shared mods")
         } else if on {

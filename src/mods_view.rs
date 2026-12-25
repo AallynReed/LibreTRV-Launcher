@@ -58,7 +58,11 @@ fn whose(app: &Launcher) -> Option<Part<'_>> {
     let of = app.mods_of.as_deref();
     let mut tabs = row![tab("Shared mods", of.is_none(), Message::ModsOf(None))].spacing(6);
     for name in accounts {
-        tabs = tabs.push(tab(name, of == Some(name), Message::ModsOf(Some(name.to_owned()))));
+        tabs = tabs.push(tab(
+            app.label(name),
+            of == Some(name),
+            Message::ModsOf(Some(name.to_owned())),
+        ));
     }
     let bar = scrollable::Scrollbar::new().width(4).scroller_width(4);
     let tabs = scrollable(tabs).direction(scrollable::Direction::Horizontal(bar));
@@ -76,7 +80,7 @@ fn shared(app: &Launcher) -> Part<'_> {
     let press = (!app.parting).then(|| Message::OwnMods(name.to_owned(), true));
     center(
         column![
-            strong(format!("{name} plays with the shared mods."), 18.0),
+            strong(format!("{} plays with the shared mods.", app.label(name)), 18.0),
             words("Its own mods start as a copy of the shared ones.", 15.0, look::INK_2),
             plain(give, press),
         ]

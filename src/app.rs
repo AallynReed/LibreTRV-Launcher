@@ -59,6 +59,11 @@ pub enum Message {
     Play(String),
     SignOut(String),
     AddAccount,
+    /// Shows the login name of an account, or hides it again.
+    Reveal(String),
+    RevealTyped,
+    /// The In-Game Name of the account with this login name.
+    Shown(String, Option<String>),
     ShowAccounts,
     Called,
     Main,
@@ -142,6 +147,10 @@ pub struct Launcher {
     pub files: Files,
     pub progress: Arc<Progress>,
     pub name: String,
+    /// The name in the form came from the launcher and is not to be read off the screen.
+    pub name_hidden: bool,
+    /// The accounts whose login names are shown.
+    pub revealed: BTreeSet<String>,
     pub password: String,
     /// The code typed after the password.
     pub code: String,
@@ -197,6 +206,8 @@ impl Launcher {
             files: Files::Unknown,
             progress: Arc::default(),
             name: settings.name.clone(),
+            name_hidden: !settings.name.is_empty(),
+            revealed: BTreeSet::new(),
             password: String::new(),
             code: String::new(),
             asks_code: None,
@@ -542,6 +553,35 @@ impl Launcher {
         names
     }
 
+    /// What the window calls the account `name`: its In-Game Name, never its login name.
+    pub fn label(&self, name: &str) -> String {
+        let passing = self.passing.iter().find(|session| session.signed.name == name);
+        let kept = self.settings.shown(self.server.as_deref().unwrap_or_default(), name);
+        if let Some(shown) = kept.or_else(|| passing?.signed.shown.as_deref()) {
+            return shown.to_owned();
+        }
+        let at = self.accounts().iter().position(|account| *account == name);
+        at.map_or_else(|| "Account".to_owned(), |at| format!("Account {}", at + 1))
+    }
+
+    /// Asks for the In-Game Names of the kept accounts that have none yet.
+    fn ask_shown(&self) -> Task<Message> {
+        let (Some(server), Some(info)) = (&self.server, &self.info) else {
+            return Task::none();
+        };
+        let unknown = self.settings.accounts(server);
+        let unknown = unknown.filter(|name| self.settings.shown(server, name).is_none());
+        Task::batch(unknown.map(|name| {
+            let (server, name) = (server.clone(), name.to_owned());
+            let (agent, info) = (self.agent.clone(), info.clone());
+            work(move || {
+                let token = kept::load(&server, &name);
+                let signed = token.and_then(|token| play::resume(&agent, &info, &token).ok());
+                Message::Shown(name, signed.and_then(|signed| signed.shown))
+            })
+        }))
+    }
+
     /// Whether the window asks for a name and password, not for one of the accounts.
     pub fn asks_name(&self) -> bool {
         self.adding || self.accounts().is_empty()
@@ -575,6 +615,7 @@ impl Launcher {
         }
         self.forget(&name);
         self.name = name;
+        self.name_hidden = true;
         self.adding = true;
         let why = "Type this account's password once more.";
         self.fail(Place::SignIn, why.into()).chain(operation::focus("password"))
@@ -648,7 +689,23 @@ impl Launcher {
                 Err(why) => return self.fail(Place::Server, why),
             },
             Message::LeaveServer => return self.leave_server(),
-            Message::NameTyped(typed) => self.name = typed,
+            Message::NameTyped(typed) => {
+                self.name_hidden &= !typed.is_empty();
+                self.name = typed;
+            }
+            Message::RevealTyped => self.name_hidden = !self.name_hidden,
+            Message::Reveal(name) => {
+                if !self.revealed.remove(&name) {
+                    self.revealed.insert(name);
+                }
+            }
+            Message::Shown(name, shown) => {
+                if shown.is_some() {
+                    let server = self.server.clone().unwrap_or_default();
+                    self.settings.set_shown(&server, &name, shown);
+                    self.save();
+                }
+            }
             Message::PasswordTyped(typed) => {
                 self.password.zeroize();
                 self.password = typed;
@@ -676,6 +733,7 @@ impl Launcher {
                 self.trouble = None;
                 self.adding = true;
                 self.name.clear();
+                self.name_hidden = false;
                 self.end_code();
                 return operation::focus("name");
             }
@@ -875,7 +933,7 @@ impl Launcher {
         }
         let first = if self.name.is_empty() { "name" } else { "password" };
         let banner = banner.unwrap_or_else(Task::none);
-        Task::batch([banner, self.check(false), operation::focus(first)])
+        Task::batch([banner, self.check(false), self.ask_shown(), operation::focus(first)])
     }
 
     /// Forgets the typed server and its sign-in, and asks for another.
@@ -920,6 +978,7 @@ impl Launcher {
                                 self.forget(&name);
                             }
                             self.name = name;
+                            self.name_hidden = true;
                             self.adding = true;
                         }
                         why
@@ -939,6 +998,7 @@ impl Launcher {
             match kept::save(&server, &signed.name, token) {
                 Ok(()) => {
                     self.settings.add_account(&server, &signed.name);
+                    self.settings.set_shown(&server, &signed.name, signed.shown.clone());
                     self.save();
                 }
                 Err(why) => self.trouble = Some((Place::Files, why)),
@@ -961,7 +1021,8 @@ impl Launcher {
         play::remember(&self.own, &self.games);
         let soon = ended.iter().find(|game| game.age() < TOO_SOON);
         if let Some(game) = soon {
-            let why = format!("The game of {} closed right after it started.", game.name);
+            let why =
+                format!("The game of {} closed right after it started.", self.label(&game.name));
             self.trouble = Some((Place::Files, why));
         }
         if soon.is_none() && !self.games.is_empty() {
@@ -1084,6 +1145,37 @@ pub mod tests {
     fn signed_in(launcher: &mut Launcher, name: &str) {
         launcher.signing_in = true;
         let _ = launcher.update(Message::SignedIn(Ok(Box::new(play::signed(name)))));
+    }
+
+    #[test]
+    fn login_names_are_hidden_until_asked_for() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        signed_in(&mut launcher, "anna");
+        launcher.signing_in = true;
+        let signed = SignedIn { shown: None, ..play::signed("secret") };
+        let _ = launcher.update(Message::SignedIn(Ok(Box::new(signed))));
+        assert_eq!(
+            (launcher.label("anna"), launcher.label("secret")),
+            ("anna".into(), "Account 2".into())
+        );
+        let sees = |launcher: &Launcher, words: &str| {
+            let mut window: Simulator<Message> = Simulator::new(view::view(launcher));
+            window.find(words).is_ok()
+        };
+        assert!(sees(&launcher, "Account 2") && !sees(&launcher, "secret"));
+        let _ = launcher.update(Message::Reveal("secret".into()));
+        press(&mut launcher, "", "revealed");
+        assert!(sees(&launcher, "secret"));
+        assert_eq!(press(&mut launcher, view::EYE_SHUT, "revealed"), 1);
+        assert!(!sees(&launcher, "secret"));
+        launcher.name = "secret".into();
+        launcher.name_hidden = true;
+        launcher.adding = true;
+        press(&mut launcher, "", "name-hidden");
+        assert!(!sees(&launcher, "secret"));
+        press(&mut launcher, view::EYE, "name-hidden");
+        assert!(!launcher.name_hidden);
     }
 
     #[test]

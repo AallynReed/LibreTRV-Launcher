@@ -37,7 +37,17 @@ const BEFORE: &str = "launcher.before.json";
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
     pub server: String,
+    /// The login name, which the window hides.
     pub name: String,
+    /// The In-Game Name, as of the last sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
+}
+
+impl Account {
+    fn new(server: &str, name: &str) -> Self {
+        Self { server: server.to_owned(), name: name.to_owned(), shown: None }
+    }
 }
 
 impl Default for Settings {
@@ -107,7 +117,24 @@ impl Settings {
 
     pub fn add_account(&mut self, server: &str, name: &str) {
         if !self.accounts(server).any(|kept| kept == name) {
-            self.accounts.push(Account { server: server.to_owned(), name: name.to_owned() });
+            self.accounts.push(Account::new(server, name));
+        }
+    }
+
+    fn account(&self, server: &str, name: &str) -> Option<&Account> {
+        self.accounts.iter().find(|account| account.server == server && account.name == name)
+    }
+
+    /// The In-Game Name of the account `name`, when it is known.
+    pub fn shown(&self, server: &str, name: &str) -> Option<&str> {
+        self.account(server, name)?.shown.as_deref()
+    }
+
+    pub fn set_shown(&mut self, server: &str, name: &str, shown: Option<String>) {
+        for account in &mut self.accounts {
+            if account.server == server && account.name == name {
+                account.shown.clone_from(&shown);
+            }
         }
     }
 
@@ -122,7 +149,7 @@ impl Settings {
     pub fn set_own_mods(&mut self, server: &str, name: &str, own: bool) {
         self.own_mods.retain(|account| account.server != server || account.name != name);
         if own {
-            self.own_mods.push(Account { server: server.to_owned(), name: name.to_owned() });
+            self.own_mods.push(Account::new(server, name));
         }
     }
 
@@ -189,6 +216,9 @@ mod tests {
         kept.drop_account("https://other.example.org", "someone");
         kept.drop_account("https://other.example.org", "another");
         assert_eq!(kept.accounts.len(), 1);
+        kept.set_shown("https://example.org", "someone", Some("Hero".into()));
+        assert_eq!(kept.shown("https://example.org", "someone"), Some("Hero"));
+        assert_eq!(kept.shown("https://other.example.org", "someone"), None);
         kept.save(dir.path()).unwrap();
         assert!(Settings::load(dir.path()) == kept);
         kept.save(dir.path()).unwrap();

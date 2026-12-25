@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use iced::widget::{
     Column, button, center, checkbox, column, container, image, mouse_area, opaque, progress_bar,
-    row, scrollable, space, stack, text_input,
+    row, scrollable, space, stack, text_input, tooltip,
 };
 use iced::{Alignment, Color, ContentFit, Element, Length, mouse};
 
@@ -84,7 +84,24 @@ pub fn plain(label: &str, press: Option<Message>) -> Part<'_> {
         .into()
 }
 
-pub fn tab(label: &str, shown: bool, press: Message) -> Part<'_> {
+pub const EYE: &str = "\u{e7b3}";
+pub const EYE_SHUT: &str = "\u{ed1a}";
+
+/// The eye that shows a login name, or hides it again.
+fn eye<'a>(shut: bool, press: Message) -> Part<'a> {
+    let (icon, does) =
+        if shut { (EYE, "Show the login name") } else { (EYE_SHUT, "Hide the login name") };
+    let icon = iced::widget::text(icon).size(16).font(iced::Font::with_name("Segoe MDL2 Assets"));
+    let eye = button(icon).padding([8, 6]).style(look::link).on_press(press);
+    let hint = container(words(does, 13.0, look::INK)).padding([4, 8]).style(look::dialog);
+    tooltip(eye, hint, tooltip::Position::Top).into()
+}
+
+pub fn tab<'a>(
+    label: impl iced::widget::text::IntoFragment<'a>,
+    shown: bool,
+    press: Message,
+) -> Part<'a> {
     button(iced::widget::text(label).size(15))
         .padding([7, 16])
         .style(look::tab(shown))
@@ -130,8 +147,15 @@ fn accounts(app: &Launcher) -> Part<'_> {
             () => "Play",
         };
         let play = (ready && !plays).then(|| Message::Play(name.to_owned()));
+        let revealed = app.revealed.contains(name);
+        let login = revealed.then(|| words(name, 14.0, look::INK_2));
+        let names = row![strong(app.label(name), 16.0)]
+            .push(login)
+            .push(eye(!revealed, Message::Reveal(name.to_owned())))
+            .spacing(10)
+            .align_y(Alignment::Center);
         let whole = row![
-            strong(name, 16.0).width(Length::Fill),
+            container(names).width(Length::Fill).clip(true),
             link("Sign out", Message::SignOut(name.to_owned())),
             container(plain(label, play)).align_right(Length::Fixed(104.0)),
         ];
@@ -159,7 +183,7 @@ fn sign_in(app: &Launcher) -> Part<'_> {
             .id(id)
             .on_input_maybe(ready.then_some(typed))
             .on_submit(Message::SignIn)
-            .secure(id == "password")
+            .secure(id == "password" || (id == "name" && app.name_hidden))
             .padding([8, 12])
             .size(15)
             .style(look::field)
@@ -187,7 +211,7 @@ fn sign_in(app: &Launcher) -> Part<'_> {
     if app.asks_code.is_some() {
         let code = field("code", &app.code, Message::CodeTyped);
         return column![
-            strong(app.name.trim(), 16.0),
+            strong("One more step", 16.0),
             words(app.code_ask.as_str(), 14.0, look::INK_2),
             column![words("Code, or a recovery code", 13.0, look::INK_2), code].spacing(3),
         ]
@@ -197,6 +221,8 @@ fn sign_in(app: &Launcher) -> Part<'_> {
         .into();
     }
     let name = field("name", &app.name, Message::NameTyped);
+    let shown = (!app.name.is_empty()).then(|| eye(app.name_hidden, Message::RevealTyped));
+    let name = row![name].push(shown).spacing(6).align_y(Alignment::Center);
     let password = field("password", &app.password, Message::PasswordTyped);
     let form: Column<Message> = column![
         column![words("Login name (not your In-Game Name)", 13.0, look::INK_2), name].spacing(3),
@@ -240,8 +266,10 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
         Files::Ready if app.signing_in => ("Play", false, "Signing in.".into()),
         Files::Ready if app.asks_name() => ("Play", app.typed_both(), "Sign in to play.".into()),
         Files::Ready => match app.chosen() {
-            Some(name) if app.plays(name) => ("Playing", false, format!("{name} is in the game.")),
-            Some(name) => ("Play", true, format!("Ready, as {name}.")),
+            Some(name) if app.plays(name) => {
+                ("Playing", false, format!("{} is in the game.", app.label(name)))
+            }
+            Some(name) => ("Play", true, format!("Ready, as {}.", app.label(name))),
             None => ("Play", false, String::new()),
         },
     }

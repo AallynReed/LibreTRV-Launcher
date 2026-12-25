@@ -33,6 +33,8 @@ pub struct Ticket(Zeroizing<String>);
 #[derive(Clone)]
 pub struct SignedIn {
     pub name: String,
+    /// The In-Game Name, once there is one.
+    pub shown: Option<String>,
     pub ticket: Ticket,
     /// What signs in next time in place of the password, when the player keeps the sign-in.
     pub token: Option<Zeroizing<String>>,
@@ -41,6 +43,8 @@ pub struct SignedIn {
 #[derive(Deserialize)]
 struct Answer {
     name: String,
+    #[serde(default)]
+    shown: Option<String>,
     ticket: Zeroizing<String>,
     #[serde(default)]
     token: Option<Zeroizing<String>>,
@@ -115,8 +119,8 @@ fn read_answer(status: u16, text: &str) -> Result<SignedIn, Refused> {
     let told = !text.trim().is_empty() && text.len() < 300 && !text.contains('<');
     match status {
         200 => match serde_json::from_str::<Answer>(text) {
-            Ok(Answer { name, ticket, token }) if whole(&ticket) => {
-                Ok(SignedIn { name, ticket: Ticket(ticket), token })
+            Ok(Answer { name, shown, ticket, token }) if whole(&ticket) => {
+                Ok(SignedIn { name, shown, ticket: Ticket(ticket), token })
             }
             _ => Err(Refused::Failed("The server's answer cannot be used.".into())),
         },
@@ -305,7 +309,8 @@ pub fn sweep(own: &Path) {
 
 #[cfg(test)]
 pub fn signed(name: &str) -> SignedIn {
-    SignedIn { name: name.into(), ticket: Ticket(Zeroizing::new(String::new())), token: None }
+    let ticket = Ticket(Zeroizing::new(String::new()));
+    SignedIn { name: name.into(), shown: Some(name.into()), ticket, token: None }
 }
 
 #[cfg(test)]
@@ -373,10 +378,11 @@ mod tests {
     #[test]
     fn answers_are_read_and_refusals_told() {
         let ticket = "<authTicket>x</authTicket>\nSignature: y";
-        let body = serde_json::json!({"name": "Someone", "ticket": ticket, "token": "t"});
+        let body =
+            serde_json::json!({"name": "Someone", "shown": "Hero", "ticket": ticket, "token": "t"});
         let read = read_answer(200, &body.to_string()).ok().unwrap();
         assert_eq!((read.name.as_str(), read.ticket.0.as_str()), ("Someone", ticket));
-        assert_eq!(read.token.unwrap().as_str(), "t");
+        assert_eq!((read.token.unwrap().as_str(), read.shown.as_deref()), ("t", Some("Hero")));
         let told = |status, text| match read_answer(status, text) {
             Err(Refused::Told(why) | Refused::Ended(why)) => (true, why),
             Err(Refused::Failed(why) | Refused::Code { why, .. }) => (false, why),
