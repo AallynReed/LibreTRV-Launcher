@@ -1,6 +1,6 @@
 # LibreTRV Launcher
 
-A native Windows launcher for [LibreTRV](https://github.com/AallynReed/LibreTRV) servers, written in Rust with [iced](https://iced.rs). It downloads the game files that the server uses, signs you in and starts the game.
+A native Windows launcher for [LibreTRV](https://github.com/RickSteadX/LibreTRV) servers, written in Rust with [iced](https://iced.rs). It downloads the game files that the server uses, signs you in and starts the game.
 
 It is an alpha version. Not affiliated with or endorsed by Gamigo or Trion Worlds.
 
