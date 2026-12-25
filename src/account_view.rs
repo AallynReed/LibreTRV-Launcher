@@ -4,7 +4,9 @@ use iced::widget::image::FilterMethod;
 use iced::widget::{Column, center, column, container, image, row, scrollable, space, text_input};
 use iced::{Alignment, Length};
 
-use crate::account::{self, About, Act, Field, Free, Grant, Message as Do, Page, SettingUp, Spot};
+use crate::account::{
+    self, About, Act, Device, Field, Free, Grant, Message as Do, Page, SettingUp, Spot,
+};
 use crate::app::{Launcher, Message};
 use crate::look::{self, strong, words};
 use crate::server::ServerInfo;
@@ -203,13 +205,17 @@ fn sections<'a>(app: &'a Launcher, info: &ServerInfo, of: &'a str, about: &'a Ab
     let all = column![]
         .push(held(page, about))
         .push(overview(app, of, about))
-        .push(logins(page, about))
+        .push(match &about.devices {
+            Some(devices) => signed_in(page, devices),
+            None => logins(page, about),
+        })
         .push(name(page, about, in_game))
         .push(new_password(page))
         .push(about.two_factor_on.then(|| two_factor(page, about)))
         .push((about.mails || about.email.is_some()).then(|| email(page, about)))
         .push(about.public_profile.map(|public| privacy(page, public, about.off_boards)))
         .push(apps(page, about))
+        .push(about.history.as_deref().map(history))
         .push(data(page))
         .push(delete(page, about))
         .push(foot(info, about))
@@ -292,6 +298,88 @@ fn overview<'a>(app: &'a Launcher, of: &'a str, about: &'a About) -> Part<'a> {
         caption(t!("account_view.mastery_rank_credits_and_cubits_are")),
     ];
     section(t!("account_view.overview"), None, vec![grid.spacing(10).into()])
+}
+
+/// What is signed in, each with its way out.
+fn signed_in<'a>(page: &'a Page, devices: &'a [Device]) -> Part<'a> {
+    let act = Act::Everywhere;
+    let mut parts = vec![caption(t!("account_view.these_are_signed_in"))];
+    if page.unfolded == Some(act) {
+        parts.push(caption(t!("account_view.this_logs_you_out_of_the")));
+        parts.push(does(page, act, t!("account_view.sign_out_everywhere_now")));
+    }
+    parts.extend(under(page, act));
+    parts.extend(devices.iter().map(|device| device_row(page, device)));
+    parts.extend(under(page, Act::End));
+    section(
+        t!("account_view.your_devices"),
+        Some(unfolds(page, act, t!("account_view.sign_out_everywhere"))),
+        parts,
+    )
+}
+
+fn device_row<'a>(page: &'a Page, device: &'a Device) -> Part<'a> {
+    let name = match device.kind.as_str() {
+        "game" => t!("account_view.the_game").to_owned(),
+        "launcher" if device.is_kept() && page.kept.as_ref() == Some(&device.id) => {
+            t!("account_view.this_launcher").to_owned()
+        }
+        "launcher" if device.is_kept() => t!("account_view.a_launcher_that_stays").to_owned(),
+        "launcher" => t!("account_view.the_account_page_in_a_launcher").to_owned(),
+        _ => capital(&device.name),
+    };
+    let since = when(device.signed_in);
+    let said = match (device.ends, &device.address) {
+        (Some(ends), from) => {
+            let used = match device.last_used {
+                Some(at) => t!("account_view.first_used", at = when(at)),
+                None => t!("account_view.not_used_yet").to_owned(),
+            };
+            let ends = when(ends);
+            match from {
+                Some(from) => t!("account_view.login_made_from", made = since, from, used, ends),
+                None => t!("account_view.login_made", made = since, used, ends),
+            }
+        }
+        (None, from) => {
+            let used = when(device.last_used.unwrap_or(device.signed_in));
+            match from {
+                Some(from) => t!("account_view.signed_in_from", since, from, used),
+                None => t!("account_view.signed_in", since, used),
+            }
+        }
+    };
+    let out: Part = if device.here {
+        caption(t!("account_view.this_page"))
+    } else {
+        let ending = page.working == Some(Act::End) && page.ending.as_ref() == Some(&device.id);
+        let label =
+            if ending { t!("account_view.working") } else { t!("account_view.sign_it_out") };
+        let press = page.may(Act::End).then(|| send(Do::End(device.id.clone())));
+        plain_as(format!("account device {}", device.id), label, press)
+    };
+    let about = column![strong(name, 15.0), words(said, 13.0, look::INK_2)];
+    row![about.width(Length::Fill), out].spacing(16).align_y(Alignment::Center).into()
+}
+
+fn history(all: &[account::Happening]) -> Part<'_> {
+    let mut parts = vec![caption(if all.is_empty() {
+        t!("account_view.nothing_has_happened")
+    } else {
+        t!("account_view.what_happened_last")
+    })];
+    parts.extend(all.iter().map(|one| {
+        let at = container(words(when(one.at), 14.0, look::INK_2)).width(Length::Fixed(170.0));
+        let says = words(one.says.as_str(), 14.0, look::INK).width(Length::Fill);
+        row![at, says].spacing(12).into()
+    }));
+    section(t!("account_view.security_history"), None, parts)
+}
+
+/// `text` with its first letter large.
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect()
 }
 
 fn logins<'a>(page: &'a Page, about: &'a About) -> Part<'a> {

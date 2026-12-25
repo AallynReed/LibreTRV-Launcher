@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 use iced::Task;
 use iced::widget::{image, operation};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use ureq::Agent;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::app::{self, work};
 use crate::server::{self, ServerInfo};
-use crate::{kept, keys};
+use crate::{files, kept, keys};
 
 const ANSWER_MAX: u64 = 1024 * 1024;
 const DATA_MAX: u64 = 512 * 1024 * 1024;
@@ -95,6 +96,8 @@ pub enum Act {
     OffBoards(bool),
     /// Takes back what the app of this number may see.
     Withdraw(i64),
+    /// Signs out [`Page::ending`].
+    End,
     Data,
     Delete,
     DeleteCode,
@@ -117,6 +120,7 @@ impl Act {
             Self::TurnOff => "/two-factor/off",
             Self::Profile(_) | Self::OffBoards(_) => "/privacy",
             Self::Withdraw(_) => "/apps/withdraw",
+            Self::End => "/devices/end",
             Self::Data => "/data",
             Self::Delete => "/delete",
             Self::DeleteCode => "/delete/code",
@@ -153,6 +157,7 @@ impl Act {
             | Self::Profile(_)
             | Self::OffBoards(_)
             | Self::Withdraw(_)
+            | Self::End
             | Self::Data
             | Self::DeleteCode
             | Self::Keep => &[],
@@ -209,6 +214,50 @@ pub struct About {
     pub off_boards: bool,
     pub apps: Vec<Grant>,
     pub pages: Vec<SitePage>,
+    /// What is signed in, the game's logins among them; an older server does not say.
+    pub devices: Option<Vec<Device>>,
+    /// The newest first; an older server does not say.
+    pub history: Option<Vec<Happening>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Device {
+    /// What the server ends it by.
+    #[serde(rename = "device")]
+    pub id: String,
+    /// `browser`, `launcher` or `game`.
+    pub kind: String,
+    pub name: String,
+    pub address: Option<String>,
+    pub signed_in: i64,
+    /// Of a game's login, when it was first used.
+    pub last_used: Option<i64>,
+    pub ends: Option<i64>,
+    /// It is this page.
+    pub here: bool,
+}
+
+/// What the server calls a kept sign-in in the list of devices.
+const KEPT: &str = "kept-";
+
+impl Device {
+    /// Whether it is a sign-in that a launcher keeps.
+    pub fn is_kept(&self) -> bool {
+        self.id.starts_with(KEPT)
+    }
+}
+
+/// What the server calls the kept sign-in of `token` in the list of devices.
+pub fn kept_id(token: &str) -> String {
+    let digest = files::hex(&Sha256::digest(token.as_bytes()));
+    format!("{KEPT}{}", &digest[..8])
+}
+
+/// A line of the security history.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Happening {
+    pub at: i64,
+    pub says: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -314,6 +363,10 @@ pub struct Reply {
     pub act: Act,
     /// The launcher had a kept sign-in and showed it to the server.
     pub had_token: bool,
+    /// What the server calls this launcher's kept sign-in, when it has one.
+    pub kept: Option<String>,
+    /// The device that was to be signed out.
+    pub ended: Option<String>,
     pub answer: Result<Box<Answer>, String>,
 }
 
@@ -326,6 +379,8 @@ pub enum Message {
     Fold,
     ByMail(bool),
     Do(Act),
+    /// Signs out the device of this id.
+    End(String),
     Again,
     /// The typing of the name rested since this many changes.
     Rested(u64),
@@ -385,6 +440,10 @@ pub struct Page {
     pub asks_code: Option<String>,
     pub code_ask: String,
     pub working: Option<Act>,
+    /// The device that is signed out, or was last.
+    pub ending: Option<String>,
+    /// What the server calls this launcher's kept sign-in.
+    pub kept: Option<String>,
     pub wrong: Option<(Spot, String)>,
     pub said: Option<String>,
     pub free: Option<Free>,
@@ -621,14 +680,17 @@ impl Page {
             });
         }
         let form = self.form(act);
+        let ended = self.ending.clone().filter(|_| act == Act::End);
         work(move || {
-            let kept = act.ends_sign_ins().then(|| kept::load(&whom.server, &whom.name)).flatten();
-            let token = kept.as_ref().map(|token| ("token", token.as_str()));
+            let kept = kept::load(&whom.server, &whom.name);
+            let shown = kept.as_ref().filter(|_| act.ends_sign_ins());
+            let token = shown.map(|token| ("token", token.as_str()));
             let mut fields: Vec<(&str, &str)> = vec![("session", session.as_str())];
             fields.extend(form.iter().map(|(name, value)| (*name, value.as_str())));
             fields.extend(token);
             let answer = ask(&agent, &info, act.path(), &fields);
-            send(Message::Replied(Reply { whom, act, had_token: token.is_some(), answer }))
+            let (had_token, kept) = (token.is_some(), kept.as_ref().map(|token| kept_id(token)));
+            send(Message::Replied(Reply { whom, act, had_token, kept, ended, answer }))
         })
     }
 
@@ -676,6 +738,7 @@ impl Page {
                     .collect()
             }
             Act::Withdraw(app) => vec![given("app", app.to_string())],
+            Act::End => vec![given("device", self.ending.clone().unwrap_or_default())],
             Act::Delete => {
                 vec![password, typed("name", Field::Confirm), typed("code", Field::Code)]
             }
@@ -723,6 +786,12 @@ impl Page {
             }
             Message::ByMail(by_mail) => self.by_mail = by_mail,
             Message::Do(act) => return self.start(act, agent, info, server),
+            Message::End(device) => {
+                if self.may(Act::End) {
+                    self.ending = Some(device);
+                    return self.start(Act::End, agent, info, server);
+                }
+            }
             Message::Again => {
                 self.put(Field::Code, String::new());
                 let asked = self.asks_code.take();
@@ -786,6 +855,7 @@ impl Page {
             }
             Message::Replied(reply) => {
                 if reply.whom == self.whom(server) {
+                    self.kept = reply.kept;
                     return self.replied(reply.act, reply.answer);
                 }
                 // An answer that came too late still opened a sign-in, which nobody uses.
@@ -912,8 +982,13 @@ impl Page {
             self.put(Field::Proof, String::new());
             return focus(Field::Proof);
         }
-        // Both are the one button of their section.
-        let act = if act == Act::Keep { Act::Delete } else { act };
+        let act = match act {
+            // Both are the one button of their section.
+            Act::Keep => Act::Delete,
+            // Its own button went with it.
+            Act::End => Act::Everywhere,
+            act => act,
+        };
         operation::focus(act.id())
     }
 
@@ -957,6 +1032,13 @@ impl Page {
             if act == Act::Open {
                 self.asks_code = None;
             }
+        }
+        // It is signed out already.
+        if act == Act::End
+            && answer.outcome == "unknown"
+            && let Some(devices) = self.about.as_mut().and_then(|about| about.devices.as_mut())
+        {
+            devices.retain(|device| Some(&device.id) != self.ending.as_ref());
         }
         // Without a field at fault, what waited for its code has ended.
         let act = match act {
@@ -1067,6 +1149,11 @@ mod tests {
         assert_eq!(sent(about(true, true), Act::Profile(false)), ["off_boards"]);
         assert_eq!(sent(about(true, true), Act::OffBoards(false)), ["public_profile"]);
         assert!(sent(about(true, false), Act::Profile(false)).is_empty());
+    }
+
+    #[test]
+    fn a_kept_sign_in_is_known_by_its_digest() {
+        assert_eq!(kept_id("hello"), "kept-2cf24dba");
     }
 
     #[test]

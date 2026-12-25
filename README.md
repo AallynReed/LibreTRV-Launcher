@@ -21,7 +21,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - "Create an account" opens the server's sign-up page in the browser, and the new login name and password are then typed in the launcher.
 - It keeps several accounts, each with its own Play button, and several can be in the game at once. Tick some of them to start them together; their windows are then put beside each other.
 - It asks for the code of an account with two-factor sign-in.
-- The Account tab does what the server's account page does: the In-Game Name, password, email address, 2FA, apps, game logins, your data and deleting the account. It opens with the account's password and code.
+- The Account tab does what the server's account page does: the In-Game Name, password, email address, 2FA, apps, what is signed in, the security history, your data and deleting the account. It opens with the account's password and code.
 - Mods can be sorted and shown by category, and all of those shown can be turned on or off at once. A locked mod stays at its version: neither an update nor a modpack changes it.
 - A profile keeps which mods are on under a name, and one press switches to it. An account with mods of its own has profiles of its own. They are in `libretrv-profiles.json` in the mods folder.
 - "Share" on the Mods tab makes a code of the mods that are on. It names each by its id and version on the Mods hub, so it needs no server; mods that the hub does not have are named to you and left out. Whoever pastes it sees the list first, and each file is checked against the hub's SHA-256.

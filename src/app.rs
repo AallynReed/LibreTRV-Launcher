@@ -947,6 +947,13 @@ impl Launcher {
                 self.save();
             }
         }
+        if reply.act == account::Act::End {
+            let own = reply.ended.is_some() && reply.ended == reply.kept;
+            return own.then(|| {
+                self.drop_kept(server, name);
+                t!("app.sign_in_again_to_play").to_owned()
+            });
+        }
         if !reply.act.ends_sign_ins() {
             return None;
         }
@@ -963,7 +970,12 @@ impl Launcher {
         let Err(why) = kept else {
             return Some(t!("app.this_launcher_stays_signed_in").to_owned());
         };
-        // What is left there signs in no more.
+        self.drop_kept(server, name);
+        Some(format!("{why} {}", t!("app.sign_in_again_to_play")).trim_start().to_owned())
+    }
+
+    /// Forgets the kept sign-in of `name`, which the server ended.
+    fn drop_kept(&mut self, server: &str, name: &str) {
         let _ = kept::forget(server, name);
         self.settings.drop_account(server, name);
         self.save();
@@ -971,7 +983,6 @@ impl Launcher {
             self.name = name.to_owned();
             self.name_hidden = true;
         }
-        Some(format!("{why} {}", t!("app.sign_in_again_to_play")).trim_start().to_owned())
     }
 
     fn end_code(&mut self) {
@@ -3280,7 +3291,8 @@ pub mod tests {
         whom.name = name.into();
         let answer = Ok(serde_json::from_str(json).unwrap());
         let had_token = act.ends_sign_ins();
-        let reply = account::Reply { whom, act, had_token, answer };
+        let (kept, ended) = (Some("kept-0a1b2c3d".into()), launcher.account.ending.clone());
+        let reply = account::Reply { whom, act, had_token, kept, ended, answer };
         let _ = launcher.update(Message::Account(account::Message::Replied(reply)));
     }
 
@@ -3375,6 +3387,64 @@ pub mod tests {
         fill(&mut launcher);
         let _ = launcher.update(Message::ShowMods(false));
         assert!(empty(&launcher) && !launcher.account.open);
+    }
+
+    /// What a newer server tells beside [`ABOUT`].
+    const DEVICES: &str = r#","devices": [
+        {"device": "page-1", "kind": "launcher", "name": "the account page in the LibreTRV Launcher",
+            "address": "192.0.2.7", "signed_in": 1766000000, "last_used": 1766000000, "here": true},
+        {"device": "page-2", "kind": "browser", "name": "Firefox on Windows",
+            "address": "2001:db8:1234:5678:9abc:def0:1234:5678", "signed_in": 1766000000,
+            "last_used": 1766000000, "ends": null, "here": false},
+        {"device": "kept-0a1b2c3d", "kind": "launcher", "name": "the LibreTRV Launcher",
+            "address": null, "signed_in": 1766000000, "last_used": 1766000000, "here": false},
+        {"device": "game-1", "kind": "game", "name": "the game", "address": "192.0.2.7",
+            "signed_in": 1766000000, "last_used": null, "ends": 4000000000, "here": false}],
+        "history": [
+        {"at": 1766000000, "what": "new_device", "says": "A new device signed in: Firefox on Windows."},
+        {"at": 1750000000, "what": "sign_up", "says": "Your account was made."}]"#;
+
+    #[test]
+    fn devices_are_signed_out_one_by_one() {
+        use account::{Act, Message as Do};
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = page_ready(own.path());
+        let sees = |launcher: &Launcher, words: &str| {
+            let mut window = iced_test::simulator(view::view(launcher));
+            window.find(words).is_ok()
+        };
+        opened(&mut launcher, "");
+        assert!(sees(&launcher, "Game logins") && !sees(&launcher, "Your devices"));
+        assert!(!sees(&launcher, "Security history"), "an older server");
+        opened(&mut launcher, DEVICES);
+        assert!(sees(&launcher, "Your devices") && !sees(&launcher, "Game logins"));
+        assert!(sees(&launcher, "This launcher, which stays signed in"));
+        assert!(sees(&launcher, "Your account was made."));
+        look_at(&mut launcher, "account-devices", "account device game-1");
+
+        let end = |launcher: &mut Launcher, id: &str, json: &str| {
+            launcher.account.working = None;
+            let _ = launcher.update(Message::Account(Do::End(id.into())));
+            assert_eq!(launcher.account.working, Some(Act::End));
+            answers(launcher, "anna", Act::End, json);
+        };
+        let gone = r#"{"outcome":"unknown","why":"That is signed out already."}"#;
+        end(&mut launcher, "page-2", gone);
+        assert!(sees(&launcher, "That is signed out already."));
+        assert!(!sees(&launcher, "Firefox on Windows"));
+
+        let server = launcher.server.clone().unwrap();
+        launcher.passing.clear();
+        launcher.settings.add_account(&server, "anna");
+        let done = r#"{"outcome":"done","did":"device","said":"That device is signed out."}"#;
+        end(&mut launcher, "game-1", done);
+        assert_eq!(launcher.accounts(), ["anna"]);
+        end(&mut launcher, "kept-0a1b2c3d", done);
+        assert!(launcher.accounts().is_empty(), "it was this launcher's own");
+        assert_eq!(
+            launcher.account.said.as_deref(),
+            Some("That device is signed out. Sign in again to play.")
+        );
     }
 
     #[test]
