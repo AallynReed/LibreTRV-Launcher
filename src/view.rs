@@ -18,7 +18,7 @@ use crate::scene::scene;
 use crate::seasons::{self, Pick};
 use crate::settings::{Shade, TextSize};
 use crate::texts;
-use crate::{VERSION, account_view, shots};
+use crate::{VERSION, account_view, link as asked_link, shots};
 
 pub type Part<'a> = Element<'a, Message>;
 
@@ -26,6 +26,13 @@ pub type Part<'a> = Element<'a, Message>;
 const BELOW: f32 = 276.0;
 
 pub fn view(app: &Launcher) -> Part<'_> {
+    match &app.link {
+        Some(asked) => stack![page(app), asked_link::view(asked)].into(),
+        None => page(app),
+    }
+}
+
+fn page(app: &Launcher) -> Part<'_> {
     if app.shots.open {
         let page = column![mods_view::tabs(app), shots::view(app)];
         return container(page).width(Length::Fill).height(Length::Fill).into();

@@ -565,3 +565,18 @@ sunfest = Festival del Sol
 shadowseve = Víspera Sombría
 turkeytopia = Pavotopía
 snowfest = Festival de la Nieve
+
+[link]
+a_web_page_asks = Un sitio web quiere darte mods
+get_the_pack = Nombra el paquete {name} del Mods hub.
+get_the_mods = Nombra {count} mod del Mods hub: {names}.|Nombra {count} mods del Mods hub: {names}.
+nothing_is_added_until = El launcher pregunta al Mods hub cuando digas que sí, y lo muestra antes de añadir nada.
+yes = Sí, mostrarlo
+no = No
+the_link_cannot_be_used = El enlace que se abrió no es para este launcher.
+install_the_game_first = Instala primero el juego y luego abre el enlace otra vez.
+pack = Paquete {name}
+get_it = Obtenerlo
+the_pack_is_gone = El Mods hub no tiene mods en este paquete.
+links_do_not_open = Windows no abre con el launcher los enlaces libretrv: {error}.
+links_could_not_be_removed = El launcher no pudo dejar de abrir los enlaces libretrv: {error}.

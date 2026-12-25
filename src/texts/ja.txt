@@ -565,3 +565,18 @@ sunfest = Sunfest
 shadowseve = Shadow's Eve
 turkeytopia = Turkeytopia
 snowfest = Snowfest
+
+[link]
+a_web_page_asks = ウェブページが MOD を渡そうとしています
+get_the_pack = Mods hub の MOD パック {name} を指定しています。
+get_the_mods = Mods hub の MOD {count} 個を指定しています：{names}。
+nothing_is_added_until = 承認すると、ランチャーが Mods hub に問い合わせ、何かを追加する前に内容を表示します。
+yes = はい、表示する
+no = いいえ
+the_link_cannot_be_used = 開いたリンクは、このランチャー用のものではありません。
+install_the_game_first = 先にゲームをインストールしてから、リンクをもう一度開いてください。
+pack = MOD パック {name}
+get_it = 取得
+the_pack_is_gone = この MOD パックの MOD は Mods hub にありません。
+links_do_not_open = libretrv: リンクをランチャーで開くように設定できませんでした：{error}。
+links_could_not_be_removed = libretrv: リンクの設定を解除できませんでした：{error}。

@@ -565,3 +565,18 @@ sunfest = Solaria
 shadowseve = Solstice de l'ombre
 turkeytopia = Dindonalia
 snowfest = Brumalia
+
+[link]
+a_web_page_asks = Un site web veut vous donner des mods
+get_the_pack = Il nomme le pack {name} du Mods hub.
+get_the_mods = Il nomme {count} mod du Mods hub : {names}.|Il nomme {count} mods du Mods hub : {names}.
+nothing_is_added_until = Le launcher interroge le Mods hub une fois que vous dites oui, et montre tout avant d'ajouter quoi que ce soit.
+yes = Oui, montrer
+no = Non
+the_link_cannot_be_used = Le lien ouvert n'est pas pour ce launcher.
+install_the_game_first = Installez d'abord le jeu, puis rouvrez le lien.
+pack = Pack {name}
+get_it = L'obtenir
+the_pack_is_gone = Le Mods hub n'a aucun mod dans ce pack.
+links_do_not_open = Windows n'ouvre pas les liens libretrv: avec le launcher : {error}.
+links_could_not_be_removed = Le launcher n'a pas pu cesser d'ouvrir les liens libretrv: ; {error}.

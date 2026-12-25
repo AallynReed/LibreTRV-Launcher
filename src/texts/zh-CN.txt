@@ -565,3 +565,18 @@ sunfest = 太阳庆典
 shadowseve = 暗影之夕
 turkeytopia = 火鸡庆典
 snowfest = 冰雪庆典
+
+[link]
+a_web_page_asks = 有网页想给你模组
+get_the_pack = 它指定了 Mods hub 上的模组包 {name}。
+get_the_mods = 它指定了 Mods hub 上的 {count} 个模组：{names}。
+nothing_is_added_until = 你同意后，启动器才会询问 Mods hub，并在添加任何内容之前先显示出来。
+yes = 好，显示
+no = 不用
+the_link_cannot_be_used = 打开的链接不适用于此启动器。
+install_the_game_first = 请先安装游戏，然后再次打开链接。
+pack = 模组包 {name}
+get_it = 获取
+the_pack_is_gone = Mods hub 上的这个模组包没有模组。
+links_do_not_open = Windows 无法用启动器打开 libretrv: 链接：{error}。
+links_could_not_be_removed = 启动器无法停止打开 libretrv: 链接：{error}。

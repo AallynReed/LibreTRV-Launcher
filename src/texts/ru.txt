@@ -565,3 +565,18 @@ sunfest = Солнцеворот
 shadowseve = Канун Теней
 turkeytopia = День Благодарения
 snowfest = Фестиваль Снега
+
+[link]
+a_web_page_asks = Веб-страница хочет дать вам моды
+get_the_pack = Она называет сборку {name} из Mods hub.
+get_the_mods = Она называет {count} мод из Mods hub: {names}.|Она называет {count} мода из Mods hub: {names}.|Она называет {count} модов из Mods hub: {names}.
+nothing_is_added_until = Лаунчер спросит Mods hub, когда вы скажете "да", и покажет всё до того, как что-то добавить.
+yes = Да, показать
+no = Нет
+the_link_cannot_be_used = Открытая ссылка не для этого лаунчера.
+install_the_game_first = Сначала установите игру, затем откройте ссылку снова.
+pack = Сборка {name}
+get_it = Получить
+the_pack_is_gone = В Mods hub нет модов из этой сборки.
+links_do_not_open = Windows не открывает ссылки libretrv: лаунчером: {error}.
+links_could_not_be_removed = Лаунчер не смог перестать открывать ссылки libretrv: {error}.

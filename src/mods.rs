@@ -125,6 +125,7 @@ pub struct Variant {
     pub name: String,
     pub label: String,
     pub mods: i64,
+    pub titles: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -579,8 +580,12 @@ impl Mods {
             }
             Message::GetPack(id, Some(variant)) => {
                 self.choosing = None;
-                let locked = self.locked();
                 return self.change(id.clone(), move |folder| {
+                    // Read again: the list may not be there yet when a link asks.
+                    let mut locked = mine(folder)?;
+                    locked.retain(|one| one.locked);
+                    let locked: Vec<_> =
+                        locked.iter().map(|one| PathBuf::from(&one.path)).collect();
                     keeping(folder, &locked, || pack(folder, &id, &variant))
                 });
             }
@@ -966,7 +971,7 @@ fn listing(answer: &Value) -> Listing {
     }
 }
 
-fn variants(id: &str) -> Result<Vec<Variant>, String> {
+pub fn variants(id: &str) -> Result<Vec<Variant>, String> {
     let (handle, slug) = id.split_once('/').unwrap_or(("", id));
     let answer = call("get_modpack_variants", vec![json!(handle), json!(slug)]);
     told(&answer)?;
@@ -974,6 +979,11 @@ fn variants(id: &str) -> Result<Vec<Variant>, String> {
         name: text(&entry["name"]),
         label: text(&entry["label"]),
         mods: entry["available_count"].as_i64().unwrap_or_default(),
+        titles: items(&entry["mods"])
+            .iter()
+            .filter(|one| one["available"] == true)
+            .map(|one| look::short(&text(&one["title"]), 60))
+            .collect(),
     };
     Ok(items(&answer["variants"]).iter().map(variant).filter(|found| found.mods > 0).collect())
 }

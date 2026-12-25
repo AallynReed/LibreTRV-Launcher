@@ -24,6 +24,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - Mods can be sorted and shown by category, and all of those shown can be turned on or off at once. A locked mod stays at its version: neither an update nor a modpack changes it.
 - A profile keeps which mods are on under a name, and one press switches to it. An account with mods of its own has profiles of its own. They are in `libretrv-profiles.json` in the mods folder.
 - "Share" on the Mods tab makes a code of the mods that are on. It names each by its id and version on the Mods hub, so it needs no server; mods that the hub does not have are named to you and left out. Whoever pastes it sees the list first, and each file is checked against the hub's SHA-256.
+- A web page can offer mods with a link (see below). The launcher asks first, then shows what the link names, and adds it only when you press for it.
 - A server can name mods that it does not allow. The launcher looks inside the mods that are on before each start, `.tpack` and `.zip` files included, turns those off and says which and why. A mod that cannot be read is turned off too.
 - An account can have mods of its own, or play with the shared ones.
 - Mod files of your own (`.tmod`, `.zip`, and `.tpack` modpacks) can be added, and each goes to the accounts you pick.
@@ -75,6 +76,17 @@ An optional `discord_app` in `launcher.json` is the id of a Discord application,
 ```
 
 `name` is what the player reads, and `why` may be left out. At least one of the others is needed, and all that are there have to fit: `sha256` is of a file inside a mod or of the whole mod file, `path` is the file that it replaces, whole and in any case, and `mod` is an id on the Mods hub, known by the SHA-256 of its versions there. With both `sha256` and `path`, one file has to fit both. A `mod` rule needs the Mods hub's answer; the other two work without it. An entry that cannot be read is left out and logged.
+
+## Links for web pages
+
+The installed launcher opens `libretrv:` links, for this user alone, and stops when it is removed. There are two, of at most 2000 characters:
+
+```
+libretrv:pack/<owner>/<name>
+libretrv:mods/<code>
+```
+
+The first is a modpack on the Mods hub. `<code>` is what a share code has after `TRV-MODS-1:`, with `-` for `+`, `_` for `/` and no `=` at the end; longer codes have to be pasted. Names are 1 to 64 letters, digits, `-`, `_` and `.`, and do not start with a dot. A link cannot name a file or a web address, start the game or sign in. The mods go to the shared ones.
 
 ## Building
 

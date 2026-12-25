@@ -565,3 +565,18 @@ sunfest = Sunfest
 shadowseve = Shadow's Eve
 turkeytopia = Turkeytopia
 snowfest = Snowfest
+
+[link]
+a_web_page_asks = หน้าเว็บ^ต้องการ^ให้ม็อด^กับคุณ
+get_the_pack = หน้าเว็บ^ระบุชุดม็อด {name} ใน Mods hub
+get_the_mods = หน้าเว็บ^ระบุ {count} ม็อด^ใน Mods hub: {names}
+nothing_is_added_until = ตัวเปิดเกม^จะถาม Mods hub เมื่อคุณตกลง และแสดงให้ดู^ก่อนเพิ่มสิ่งใด
+yes = ตกลง แสดงเลย
+no = ไม่
+the_link_cannot_be_used = ลิงก์ที่เปิด^ไม่ใช่^สำหรับตัวเปิดเกมนี้
+install_the_game_first = ติดตั้งเกมก่อน แล้วเปิดลิงก์^อีกครั้ง
+pack = ชุดม็อด {name}
+get_it = รับ
+the_pack_is_gone = Mods hub ไม่มีม็อด^ในชุดนี้
+links_do_not_open = Windows ไม่เปิดลิงก์ libretrv: ด้วยตัวเปิดเกม: {error}
+links_could_not_be_removed = ตัวเปิดเกม^เลิกเปิดลิงก์ libretrv: ไม่ได้: {error}

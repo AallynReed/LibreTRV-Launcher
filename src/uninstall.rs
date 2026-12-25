@@ -14,7 +14,7 @@ use winreg::enums::HKEY_CURRENT_USER;
 
 use crate::files::{self, Made, OWN};
 use crate::settings::{self, Settings};
-use crate::{VERSION, apart, install, kept, moving, one, pc, play};
+use crate::{VERSION, apart, install, kept, link, moving, one, pc, play};
 
 const ASKED: &str = "--uninstall";
 const TITLE: &str = "LibreTRV Launcher";
@@ -67,7 +67,7 @@ pub fn run() {
     let settings = Settings::load(&own);
     let Some(with_game) = ask(&settings, &own) else { return };
     drop(lock);
-    let out = Out { own: &own, key: APPS, places: install::PLACES };
+    let out = Out { own: &own, key: APPS, links: link::CLASS, places: install::PLACES };
     match out.remove(&settings, with_game) {
         Ok(None) => {}
         Ok(Some(left)) => say(MessageLevel::Info, &left),
@@ -122,6 +122,7 @@ fn what_goes(settings: &Settings, own: &Path, game: &Path) -> Option<String> {
 struct Out<'a> {
     own: &'a Path,
     key: &'a str,
+    links: &'a str,
     places: &'a str,
 }
 
@@ -153,6 +154,8 @@ impl Out<'_> {
             kept::forget(server, "")?;
         }
         install::remove_shortcuts(&own.join(install::NAME), self.places)?;
+        link::unregister(self.links, &own.join(install::NAME))
+            .map_err(|error| t!("link.links_could_not_be_removed", error))?;
         for file in own_files(own) {
             fs::remove_file(&file).map_err(|error| {
                 t!("uninstall.could_not_be_removed", path = file.display(), error)
@@ -199,6 +202,8 @@ fn own_files(own: &Path) -> Vec<PathBuf> {
         "launcher.log",
         "launcher.before.log",
         "show",
+        link::FILES[0],
+        link::FILES[1],
         "games.json",
         "server.pem",
         settings::SERVER_FILE,
@@ -330,18 +335,31 @@ mod tests {
         install::shortcuts(&exe, &places);
         assert_eq!(names(Path::new(&places)), ["LibreTRV Launcher.lnk"]);
 
-        let out = Out { own: &own, key: &key.0, places: &places };
+        let links = Key::new("links");
+        let opens = |path: &str| {
+            let class = links.open().ok()?.open_subkey(path).ok()?;
+            class.get_value::<String, _>("").ok()
+        };
+        link::hand_over(&own, "libretrv:pack/amy/hat").unwrap();
+        link::register(&links.0, &exe).unwrap();
+        assert!(links.open().unwrap().get_value::<String, _>("URL Protocol").is_ok());
+        let command = format!(r#""{}" --link "%1""#, exe.display());
+        assert_eq!(opens(r"shell\open\command"), Some(command));
+
+        let out = Out { own: &own, key: &key.0, links: &links.0, places: &places };
         assert_eq!(out.remove(&settings, false), Ok(None));
         let games = ["Game", "Game second.example.org"];
         assert_eq!(names(&own), [&games[..], &["LibreTRV-Launcher.exe", "notes.txt"]].concat());
         assert!(names(Path::new(&places)).is_empty());
-        assert!(key.open().is_err());
+        assert!(key.open().is_err() && links.open().is_err());
         assert!(own.join("Game/Trove_x64.exe").exists());
         let account = &settings.accounts[0];
         assert!(kept::load(&account.server, &account.name).is_none());
 
+        link::register(&links.0, Path::new(r"C:\other.exe")).unwrap();
         assert_eq!(out.remove(&settings, true), Ok(None));
         assert_eq!(names(&own), ["LibreTRV-Launcher.exe", "notes.txt"]);
+        assert!(links.open().is_ok(), "another program has the links now");
     }
 
     #[test]
@@ -359,7 +377,8 @@ mod tests {
         let key = Key::new("stay");
         let folder = all.path().join("Mine");
         let (own, settings) = installed(all.path(), Some(folder.clone()), &key);
-        let out = Out { own: &own, key: &key.0, places: "" };
+        let links = Key::new("stay links");
+        let out = Out { own: &own, key: &key.0, links: &links.0, places: "" };
 
         // A game that was there first.
         put(&folder, "Trove_x64.exe", "theirs");
@@ -412,7 +431,7 @@ mod tests {
                 .creation_flags(pc::CREATE_NO_WINDOW)
                 .spawn()
                 .unwrap();
-            let out = Out { own: &own, key: "", places: "" };
+            let out = Out { own: &own, key: "", links: "", places: "" };
             out.end(runs.id()).unwrap();
             runs.wait().unwrap();
             let since = Instant::now();

@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
-use crate::{VERSION, log, pc, settings, uninstall, update};
+use crate::{VERSION, link, log, pc, settings, uninstall, update};
 
 pub const NAME: &str = "LibreTRV-Launcher.exe";
 
@@ -49,6 +49,9 @@ pub fn settle() -> bool {
         if let Err(error) = uninstall::list(&home) {
             let why = t!("install.the_launcher_is_not_among_windows", error);
             log::Log::new(&own).error(&why, &[]);
+        }
+        if let Err(error) = link::register(link::CLASS, &home) {
+            log::Log::new(&own).error(&t!("link.links_do_not_open", error), &[]);
         }
         return false;
     }

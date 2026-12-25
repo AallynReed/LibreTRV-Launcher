@@ -565,3 +565,18 @@ sunfest = Sunfest
 shadowseve = Shadow's Eve
 turkeytopia = Turkeytopia
 snowfest = Snowfest
+
+[link]
+a_web_page_asks = 웹페이지에서 모드를 주려고 합니다
+get_the_pack = Mods hub의 모드팩 {name}을(를) 가리킵니다.
+get_the_mods = Mods hub의 모드 {count}개를 가리킵니다: {names}.
+nothing_is_added_until = 허락하면 런처가 Mods hub에 문의하고, 무엇이든 추가하기 전에 먼저 보여 줍니다.
+yes = 예, 보여 주세요
+no = 아니요
+the_link_cannot_be_used = 열린 링크는 이 런처용이 아닙니다.
+install_the_game_first = 먼저 게임을 설치한 다음 링크를 다시 여세요.
+pack = 모드팩 {name}
+get_it = 받기
+the_pack_is_gone = Mods hub의 이 모드팩에는 모드가 없습니다.
+links_do_not_open = Windows가 libretrv: 링크를 런처로 열지 못합니다: {error}.
+links_could_not_be_removed = 런처가 libretrv: 링크 열기를 그만두지 못했습니다: {error}.

@@ -54,6 +54,23 @@ fn encode(mods: &[Named]) -> String {
     format!("{START}{}", py::b64encode(&body))
 }
 
+/// `code` in letters fit for a link.
+pub fn for_link(code: &str) -> String {
+    let code = code.trim_start_matches(START).trim_end_matches('=');
+    code.replace('+', "-").replace('/', "_")
+}
+
+/// The code that a link has in letters fit for one, and the ids of the mods in it.
+pub fn of_link(code: &str) -> Option<(String, Vec<String>)> {
+    let mut code = code.replace('-', "+").replace('_', "/");
+    while !code.len().is_multiple_of(4) {
+        code.push('=');
+    }
+    let code = format!("{START}{code}");
+    let ids = decode(&code).ok()?.into_iter().map(|one| one.id).collect();
+    Some((code, ids))
+}
+
 fn decode(code: &str) -> Result<Vec<Named>, String> {
     let code: String = code.chars().filter(|c| !c.is_whitespace() && *c != '`').collect();
     let code = code.strip_prefix(START).ok_or(t!("share.that_is_not_a_mod_code"))?;
@@ -493,7 +510,13 @@ pub fn update(mods: &mut Mods, message: Message) -> Task<app::Message> {
             let (asked, code) = (ask(share), share.typed.clone());
             mods.trouble = None;
             return work(move || {
-                say(Message::Looked(asked, look(btt_core::KIWI_API_BASE, &code, mine)))
+                // Read again: the list may not be there yet when a link asks.
+                let mine = mods::mine(&folder).map(|mut mine| {
+                    mine.retain(|one| !one.workshop);
+                    mine
+                });
+                let plan = mine.and_then(|mine| look(btt_core::KIWI_API_BASE, &code, mine));
+                say(Message::Looked(asked, plan))
             });
         }
         Message::Looked(asked, plan) if asked == share.asked => {
@@ -629,7 +652,7 @@ fn planned<'a>(mods: &'a Mods, share: &'a Share, plan: &'a Plan) -> Part<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
@@ -708,6 +731,13 @@ mod tests {
 
     fn named(id: &str) -> Named {
         Named { id: id.into(), version: [7; VERSION] }
+    }
+
+    /// A code of the mods with these ids, and the link that has it.
+    pub fn linked(ids: &[&str]) -> (String, String) {
+        let code = encode(&ids.iter().map(|id| named(id)).collect::<Vec<_>>());
+        let link = format!("libretrv:mods/{}", for_link(&code));
+        (code, link)
     }
 
     #[test]
