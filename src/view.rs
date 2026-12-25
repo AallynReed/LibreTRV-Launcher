@@ -108,13 +108,13 @@ pub fn plain<'a>(
 pub const EYE: &str = "\u{e7b3}";
 pub const EYE_SHUT: &str = "\u{ed1a}";
 
-/// The eye that shows a login name, or hides it again.
-fn eye<'a>(shut: bool, press: Message) -> Part<'a> {
+/// The eye that shows a login name, or hides it again. Tab passes it by unless `tab`.
+fn eye<'a>(shut: bool, press: Message, tab: bool) -> Part<'a> {
     let (icon, does) =
         if shut { (EYE, "Show the login name") } else { (EYE_SHUT, "Hide the login name") };
     let icon = iced::widget::text(icon).size(16).font(iced::Font::with_name("Segoe MDL2 Assets"));
     let eye = button(icon).padding([8, 6]).style(look::link).on_press(press);
-    hint(reach(eye, true), does)
+    hint(reach(eye, tab), does)
 }
 
 /// `part`, which says what it `does` under the mouse.
@@ -179,7 +179,7 @@ fn accounts(app: &Launcher) -> Part<'_> {
         let login = revealed.then(|| words(name, 14.0, look::INK_2));
         let names = row![strong(app.label(name), 16.0)]
             .push(login)
-            .push(eye(!revealed, Message::Reveal(name.to_owned())))
+            .push(eye(!revealed, Message::Reveal(name.to_owned()), true))
             .spacing(10)
             .align_y(Alignment::Center);
         let pick = several.then(|| {
@@ -262,7 +262,7 @@ fn sign_in(app: &Launcher) -> Part<'_> {
         .into();
     }
     let name = field("name", &app.name, Message::NameTyped);
-    let shown = (!app.name.is_empty()).then(|| eye(app.name_hidden, Message::RevealTyped));
+    let shown = (!app.name.is_empty()).then(|| eye(app.name_hidden, Message::RevealTyped, false));
     let name = row![name].push(shown).spacing(6).align_y(Alignment::Center);
     let password = field("password", &app.password, Message::PasswordTyped);
     let form: Column<Message> = column![
