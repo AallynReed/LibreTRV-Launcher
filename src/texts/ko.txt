@@ -80,6 +80,7 @@ close = 닫기
 version = 버전 {version}
 files_to_download = 다운로드할 파일 {count}개, {size}.
 language = 언어
+make_the_account_on_the_website = 열린 웹사이트에서 계정을 만든 다음, 그 로그인 이름과 비밀번호를 여기에 입력하세요.
 
 [account]
 the_servers_answer_cannot_be_used = 서버의 응답을 사용할 수 없습니다. 나중에 다시 시도하세요.

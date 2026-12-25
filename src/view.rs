@@ -283,7 +283,7 @@ fn sign_in(app: &Launcher) -> Part<'_> {
     }
     let sign_up = app.info.as_ref().and_then(|info| info.sign_up.clone());
     if let Some(page) = sign_up.filter(|_| app.asks_code.is_none()) {
-        buttons = buttons.push(link(t!("view.create_an_account"), Message::Open(page)));
+        buttons = buttons.push(link(t!("view.create_an_account"), Message::SignUp(page)));
     }
     if app.asks_code.is_some() {
         let code = field("code", &app.code, Message::CodeTyped);
@@ -420,6 +420,9 @@ fn game(app: &Launcher) -> Part<'_> {
     }
     if !under.is_empty() {
         side = side.push(words(under, 15.0, look::INK_2));
+    }
+    if app.signing_up && app.asks_name() {
+        side = side.push(words(t!("view.make_the_account_on_the_website"), 14.0, look::MARK));
     }
     if matches!(app.files, Files::Fetching) {
         let file = files::lock(&app.progress.file).clone();

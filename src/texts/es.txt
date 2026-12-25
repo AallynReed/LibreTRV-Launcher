@@ -80,6 +80,7 @@ close = Cerrar
 version = Versión {version}
 files_to_download = {count} archivo por descargar, {size}.|{count} archivos por descargar, {size}.
 language = Idioma
+make_the_account_on_the_website = Crea tu cuenta en el sitio web que se ha abierto y luego escribe aquí su nombre de usuario y su contraseña.
 
 [account]
 the_servers_answer_cannot_be_used = La respuesta del servidor no se puede usar. Inténtalo más tarde.

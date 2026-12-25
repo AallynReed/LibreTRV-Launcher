@@ -80,6 +80,7 @@ close = Закрыть
 version = Версия {version}
 files_to_download = Нужно загрузить {count} файл, {size}.|Нужно загрузить {count} файла, {size}.|Нужно загрузить {count} файлов, {size}.
 language = Язык
+make_the_account_on_the_website = Создайте аккаунт на открывшемся сайте, а затем введите здесь его логин и пароль.
 
 [account]
 the_servers_answer_cannot_be_used = Ответ сервера не подходит. Попробуйте позже.

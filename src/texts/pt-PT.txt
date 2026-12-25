@@ -80,6 +80,7 @@ close = Fechar
 version = Versão {version}
 files_to_download = {count} ficheiro para transferir, {size}.|{count} ficheiros para transferir, {size}.
 language = Idioma
+make_the_account_on_the_website = Crie a sua conta no site que se abriu e depois escreva aqui o nome de utilizador e a palavra-passe.
 
 [account]
 the_servers_answer_cannot_be_used = A resposta do servidor não serve. Tente mais tarde.

@@ -106,6 +106,8 @@ pub enum Message {
     Play(String),
     SignOut(String),
     AddAccount,
+    /// Opens the page of the website that makes an account.
+    SignUp(String),
     /// Shows the login name of an account, or hides it again.
     Reveal(String),
     RevealTyped,
@@ -290,6 +292,8 @@ pub struct Launcher {
     passing: Vec<Session>,
     /// The account whose kept sign-in is being used right now.
     pub resuming: Option<String>,
+    /// The website was opened to make an account, which then signs in here.
+    pub signing_up: bool,
     /// The sign-in form is open though there are accounts.
     adding: bool,
     /// Starts the game as soon as the sign-in is there.
@@ -397,6 +401,7 @@ impl Launcher {
             checking_mods: false,
             passing: Vec::new(),
             resuming: None,
+            signing_up: false,
             adding: false,
             then_play: false,
             discord: Discord::default(),
@@ -1024,6 +1029,13 @@ impl Launcher {
         self.adding || self.accounts().is_empty()
     }
 
+    /// Whether the player comes back from making an account and has not typed its name yet.
+    fn awaits_name(&self) -> bool {
+        let elsewhere =
+            self.settings_open || self.mods_open || self.shots.open || self.account.open;
+        self.signing_up && self.asks_name() && self.name.is_empty() && !elsewhere
+    }
+
     pub fn plays(&self, name: &str) -> bool {
         self.games.iter().any(|game| game.name == name)
     }
@@ -1292,6 +1304,7 @@ impl Launcher {
         self.revealed.clear();
         self.mods.leave();
         (self.mods_open, self.shots.open, self.adding) = (false, false, false);
+        self.signing_up = false;
         (self.newer, self.trouble, self.crashed) = (None, None, None);
         (self.mods_of, self.assign) = (None, None);
         (self.then_play, self.then_arrange, self.bare) = (false, false, false);
@@ -1433,6 +1446,7 @@ impl Launcher {
             }
             Message::SignOut(name) => self.sign_out(&name),
             Message::ShowAccounts => {
+                self.signing_up = false;
                 self.trouble = None;
                 self.adding = false;
                 self.end_code();
@@ -1448,6 +1462,11 @@ impl Launcher {
                 self.name.clear();
                 self.name_hidden = false;
                 self.end_code();
+                return operation::focus("name");
+            }
+            Message::SignUp(page) => {
+                self.signing_up = true;
+                open(&page);
                 return operation::focus("name");
             }
             Message::Main => return self.main(),
@@ -1645,7 +1664,12 @@ impl Launcher {
             Message::Focused => {
                 self.unfocused = false;
                 self.see_windows();
-                return self.look(STALE);
+                let news = self.look(STALE);
+                return if self.awaits_name() {
+                    Task::batch([operation::focus("name"), news])
+                } else {
+                    news
+                };
             }
             Message::Looked(server, answer, newer) => return self.looked(&server, answer, newer),
             Message::UpdateLauncher => return self.update_launcher(),
@@ -1951,7 +1975,7 @@ impl Launcher {
                 return self.fail(Place::SignIn, why).chain(operation::focus("password"));
             }
         };
-        self.adding = false;
+        (self.adding, self.signing_up) = (false, false);
         self.end_code();
         self.trouble = None;
         self.name.clear();
@@ -2070,7 +2094,7 @@ fn ticks(every: u64) -> impl iced::futures::Stream<Item = ()> {
 
 /// Opens `url` in the browser.
 fn open(url: &str) {
-    if server::secure(url).is_ok() {
+    if server::secure(url).is_ok() && !cfg!(test) {
         let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
     }
 }
@@ -2209,6 +2233,31 @@ pub mod tests {
         launcher.shots = shots::tests::at(own.path());
         launcher.shots.open = true;
         look_at(&mut launcher, "shots-none", "");
+    }
+
+    #[test]
+    fn an_account_is_made_on_the_website() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        assert!(!launcher.awaits_name());
+        press(&mut launcher, "Create an account", "sign-up-before");
+        assert!(launcher.signing_up && launcher.awaits_name());
+        let list = serde_json::from_str(r#"{"build": "X", "files": []}"#).unwrap();
+        let lacks = Lacks { bytes: 8_100_000_000, all: true, ..Lacks::default() };
+        launcher.files = Files::Lacking(Arc::new(list), lacks);
+        look_at(&mut launcher, "play-sign-up", "name");
+        launcher.files = Files::Ready;
+        let _ = launcher.update(Message::ShowMods(true));
+        assert!(!launcher.awaits_name(), "the field is not there to type in");
+        let _ = launcher.update(Message::ShowMods(false));
+        let _ = launcher.update(Message::NameTyped("anna".into()));
+        let _ = launcher.update(Message::Focused);
+        assert!(!launcher.awaits_name() && launcher.name == "anna", "what is typed stays");
+        signed_in(&mut launcher, "anna");
+        assert!(!launcher.signing_up);
+        launcher.signing_up = true;
+        let _ = launcher.go_to(None);
+        assert!(!launcher.signing_up, "that was the other server's");
     }
 
     /// Waits for what a pressed button makes on its thread.

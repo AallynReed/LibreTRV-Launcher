@@ -80,6 +80,7 @@ close = Fermer
 version = Version {version}
 files_to_download = {count} fichier à télécharger, {size}.|{count} fichiers à télécharger, {size}.
 language = Langue
+make_the_account_on_the_website = Créez votre compte sur le site qui s'est ouvert, puis saisissez ici son identifiant et son mot de passe.
 
 [account]
 the_servers_answer_cannot_be_used = La réponse du serveur est inutilisable. Réessayez plus tard.

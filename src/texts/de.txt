@@ -80,6 +80,7 @@ close = Schließen
 version = Version {version}
 files_to_download = {count} Datei herunterzuladen, {size}.|{count} Dateien herunterzuladen, {size}.
 language = Sprache
+make_the_account_on_the_website = Erstelle dein Konto auf der Website, die sich geöffnet hat, und gib dann hier Anmeldenamen und Passwort ein.
 
 [account]
 the_servers_answer_cannot_be_used = Die Antwort des Servers ist nicht brauchbar. Versuche es später noch einmal.
