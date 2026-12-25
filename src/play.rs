@@ -362,6 +362,7 @@ mod tests {
             banner: None,
             banner_link: None,
             sign_up: None,
+            account: false,
             theme: None,
         }
     }

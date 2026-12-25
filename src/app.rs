@@ -14,6 +14,7 @@ use iced::{Point, Size, Subscription, Task, Theme, window};
 use ureq::Agent;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::account;
 use crate::assign::{self, Assign, Whose};
 use crate::files::{self, FileList, Progress};
 use crate::log::{self, Log};
@@ -117,6 +118,7 @@ pub enum Message {
     Arrange,
     Arranged(Result<(), String>),
     Shots(shots::Message),
+    Account(account::Message),
     /// Shows the mods of an account, or the shared ones.
     ModsOf(Option<String>),
     /// Asks for mod files to add.
@@ -281,6 +283,7 @@ pub struct Launcher {
     pub moving: Option<Move>,
     pub mods_open: bool,
     pub shots: Shots,
+    pub account: account::Page,
     /// The accounts that still have to start, one after the other.
     queue: VecDeque<String>,
     /// Whether the windows are arranged once the last of them has started.
@@ -366,6 +369,7 @@ impl Launcher {
             moving: None,
             mods_open: false,
             shots: Shots::default(),
+            account: account::Page::default(),
             queue: VecDeque::new(),
             then_arrange: false,
             mods: Mods::new(),
@@ -487,6 +491,7 @@ impl Launcher {
             files.into_iter().partition(|file| file.is_file() && fits(file));
         self.mods_open = true;
         self.shots.open = false;
+        self.account.hide();
         self.mods.trouble = (!others.is_empty()).then(|| {
             "Only .tmod, .zip and .tpack files are taken; the others are left out.".into()
         });
@@ -819,12 +824,92 @@ impl Launcher {
     fn sign_out(&mut self, name: &str) {
         self.trouble = None;
         self.passing.retain(|session| session.signed.name != name);
+        if self.account.of.as_deref() == Some(name) {
+            self.account.leave(&self.agent, self.info.as_ref());
+        }
         let token = kept::load(self.server.as_deref().unwrap_or_default(), name);
         if let (Some(token), Some(info)) = (token, self.info.clone()) {
             let agent = self.agent.clone();
             std::thread::spawn(move || play::sign_out(&agent, &info, &token));
         }
         self.forget(name);
+    }
+
+    fn account_page(&mut self, message: account::Message) -> Task<Message> {
+        let (Some(server), Some(info)) = (self.server.clone(), self.info.clone()) else {
+            return Task::none();
+        };
+        if matches!(message, account::Message::Show) {
+            self.mods_open = false;
+            self.shots.open = false;
+            let known: Vec<String> = self.accounts().into_iter().map(str::to_owned).collect();
+            let known: Vec<&str> = known.iter().map(String::as_str).collect();
+            let chosen = self.chosen().map(str::to_owned);
+            let agent = self.agent.clone();
+            return self.account.show(chosen.as_deref(), &known, &agent, &info, &server);
+        }
+        // A sign-in on its way would use the one that is about to end.
+        if matches!(message, account::Message::Do(act) if act.ends_sign_ins()) && self.signing_in {
+            return Task::none();
+        }
+        let more = match &message {
+            account::Message::Replied(reply) => self.settle(reply),
+            _ => None,
+        };
+        let task = self.account.update(message, &self.agent, &info, &server);
+        if let (Some(more), Some(said)) = (more, &mut self.account.said) {
+            said.push(' ');
+            said.push_str(&more);
+        }
+        task
+    }
+
+    /// Takes over what the account page did to the account: its new name, and the kept sign-in in
+    /// place of the one that ended. Returns what the player has to know about it.
+    fn settle(&mut self, reply: &account::Reply) -> Option<String> {
+        let answer = match &reply.answer {
+            Ok(answer) => answer,
+            Err(_) => return None,
+        };
+        let (server, name) = (reply.whom.server.as_str(), reply.whom.name.as_str());
+        self.say(&format!("Account page: {:?}, {:.20}.", reply.act, answer.outcome()));
+        if !answer.is_done() {
+            return None;
+        }
+        if let Some(about) = &answer.account {
+            for session in self.passing.iter_mut().filter(|session| session.signed.name == name) {
+                session.signed.shown.clone_from(&about.name);
+            }
+            if self.settings.shown(server, name) != about.name.as_deref() {
+                self.settings.set_shown(server, name, about.name.clone());
+                self.save();
+            }
+        }
+        if !reply.act.ends_sign_ins() {
+            return None;
+        }
+        let passing = self.passing.len();
+        self.passing.retain(|session| session.signed.name != name);
+        if !reply.had_token {
+            let ended = self.passing.len() < passing;
+            return ended.then(|| "Sign in again to play.".to_owned());
+        }
+        let kept = match &answer.token {
+            Some(token) => kept::save(server, name, token),
+            None => Err(String::new()),
+        };
+        let Err(why) = kept else {
+            return Some("This launcher stays signed in.".to_owned());
+        };
+        // What is left there signs in no more.
+        let _ = kept::forget(server, name);
+        self.settings.drop_account(server, name);
+        self.save();
+        if self.accounts().is_empty() {
+            self.name = name.to_owned();
+            self.name_hidden = true;
+        }
+        Some(format!("{why} Sign in again to play.").trim_start().to_owned())
     }
 
     fn end_code(&mut self) {
@@ -905,7 +990,7 @@ impl Launcher {
     /// holds only for the address it was asked from, and for some hours.
     fn play(&mut self, name: String) -> Task<Message> {
         let ready = matches!(self.files, Files::Ready) && self.info.is_some();
-        if !ready || self.signing_in || self.plays(&name) {
+        if !ready || self.signing_in || self.account.is_ending() || self.plays(&name) {
             return Task::none();
         }
         self.trouble = None;
@@ -1183,12 +1268,15 @@ impl Launcher {
             }
             Message::ShowShots => {
                 self.mods_open = false;
+                self.account.hide();
                 return self.shots.show();
             }
+            Message::Account(message) => return self.account_page(message),
             Message::Shots(message) => return self.shots.update(message),
             Message::ShowMods(show) => {
                 self.mods_open = show;
                 self.shots.open = false;
+                self.account.hide();
                 if show {
                     return self.open_mods();
                 }
@@ -1330,6 +1418,10 @@ impl Launcher {
                 if let Some(at) = pc::back_on_screen(Point::new(x, y), size, &screens) {
                     return window::latest().and_then(move |id| window::move_to(id, at));
                 }
+            }
+            // Recovery codes are shown this once.
+            Message::Close(_) if !self.account.codes.is_empty() && !self.account.open => {
+                return self.account_page(account::Message::Show);
             }
             Message::Close(id) => return window::is_maximized(id).map(Message::Closing),
             Message::Closing(maximized) => {
@@ -1576,6 +1668,7 @@ impl Launcher {
         }
         self.settings.server = None;
         self.save();
+        self.account.leave(&self.agent, self.info.as_ref());
         (self.server, self.info, self.newer) = (None, None, None);
         self.banners.clear();
         self.files = Files::Unknown;
@@ -1675,11 +1768,15 @@ impl Launcher {
         };
         match key {
             Named::Tab => return keys::step(modifiers.shift(), self.settings_open),
+            Named::Escape if self.account.open && !self.settings_open => {
+                return self.account_page(account::Message::Fold);
+            }
             Named::Escape => self.close_settings(),
             Named::Enter
                 if !self.settings_open
                     && !self.mods_open
                     && !self.shots.open
+                    && !self.account.open
                     && !matches!(self.files, Files::Fetching | Files::Moving) =>
             {
                 return self.main();
@@ -2108,12 +2205,12 @@ pub mod tests {
             let size = Size::new(1000.0, 640.0);
             keys::tests::Window::new(view::view(launcher), size).stops(over)
         };
-        // Three tabs, two fields, the tick, "Create an account" and Settings.
-        assert_eq!(stops(&launcher, false), 8);
+        // Four tabs, two fields, the tick, "Create an account" and Settings.
+        assert_eq!(stops(&launcher, false), 9);
         signed_in(&mut launcher, "anna");
         signed_in(&mut launcher, "bert");
-        // Three tabs, four for each account, "Add an account", Play and Settings.
-        assert_eq!(stops(&launcher, false), 14);
+        // Four tabs, four for each account, "Add an account", Play and Settings.
+        assert_eq!(stops(&launcher, false), 15);
         launcher.settings_open = true;
         let size = Size::new(1000.0, 640.0);
         let theme = launcher.theme.clone();
@@ -2268,5 +2365,234 @@ pub mod tests {
         press(&mut launcher, "Use the shared mods instead", "own");
         assert_eq!(launcher.folder_of("anna").unwrap(), game);
         assert!(annas.join("mods/a.txt").exists(), "kept for another time");
+    }
+
+    /// What the server's account page tells of `anna`.
+    const ABOUT: &str = r#"{"number": 41, "login_name": "anna", "name": "Hero_One",
+        "called": "Hero_One", "approved": true, "member_since": 1750000000, "last_login": 1766000000,
+        "mastery": 212, "credits": 1250, "cubits": 48210, "mails": true,
+        "email": "player@example.org", "two_factor_on": true,
+        "clubs": [{"name": "Example Club", "rank": "Officer"}],
+        "logins": [{"made": 1766000000, "address": "2001:db8:1234:5678:9abc:def0:1234:5678",
+            "first_used": null, "ends": 4000000000}],
+        "apps": [{"app": 3, "name": "Example Tracker", "sees": ["Your In-Game Name"],
+            "allowed": 1766000000, "last_used": null}],
+        "pages": [{"title": "Rules", "path": "/rules"}]"#;
+
+    fn page_ready(own: &std::path::Path) -> Launcher {
+        let mut launcher = ready(own);
+        launcher.info.as_mut().unwrap().account = true;
+        signed_in(&mut launcher, "anna");
+        let _ = launcher.update(Message::Account(account::Message::Show));
+        launcher
+    }
+
+    /// Lets the server answer `act` for `name` with this JSON.
+    fn answers(launcher: &mut Launcher, name: &str, act: account::Act, json: &str) {
+        launcher.account.working = Some(act);
+        let mut whom = launcher.account.whom(launcher.server.as_deref().unwrap());
+        whom.name = name.into();
+        let answer = Ok(serde_json::from_str(json).unwrap());
+        let had_token = act.ends_sign_ins();
+        let reply = account::Reply { whom, act, had_token, answer };
+        let _ = launcher.update(Message::Account(account::Message::Replied(reply)));
+    }
+
+    /// Opens the page of `anna`, with `more` told of the account.
+    fn opened(launcher: &mut Launcher, more: &str) {
+        let json = format!(r#"{{"outcome":"done","session":"s","account":{ABOUT}{more}}}}}"#);
+        answers(launcher, "anna", account::Act::Open, &json);
+        assert!(launcher.account.is_signed_in());
+    }
+
+    fn escape(launcher: &mut Launcher) {
+        for event in iced_test::simulator::tap_key(Named::Escape, None) {
+            if let iced::Event::Keyboard(event) = event {
+                let _ = launcher.key(&event);
+            }
+        }
+    }
+
+    fn type_in(launcher: &mut Launcher, field: account::Field, text: &str) {
+        let _ = launcher.update(Message::Account(account::Message::Typed(field, text.into())));
+    }
+
+    #[test]
+    fn an_older_server_offers_its_website() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = page_ready(own.path());
+        launcher.info.as_mut().unwrap().account = false;
+        press(&mut launcher, "", "account-older");
+        let mut window: Simulator<Message> = Simulator::new(view::view(&launcher));
+        window.click("Open the website").unwrap();
+        let sent: Vec<Message> = window.into_messages().collect();
+        assert!(
+            matches!(&sent[..], [Message::Open(at)] if at == "https://example.org/signin"),
+            "it opens the site"
+        );
+        launcher.info.as_mut().unwrap().account = true;
+        answers(&mut launcher, "anna", account::Act::Open, r#"{"outcome":"absent"}"#);
+        assert!(launcher.account.absent);
+    }
+
+    #[test]
+    fn the_account_opens_with_password_and_code() {
+        use account::{Act, Field};
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = page_ready(own.path());
+        assert!(!launcher.account.may(Act::Open));
+        type_in(&mut launcher, Field::Password, "secret words");
+        assert!(launcher.account.may(Act::Open));
+        let asks =
+            r#"{"outcome":"code_needed","field":"code","from":"email","why":"Type the code."}"#;
+        answers(&mut launcher, "anna", Act::Open, asks);
+        assert_eq!(launcher.account.text(Field::Password), "secret words");
+        assert!(!launcher.account.may(Act::Open));
+        press(&mut launcher, "", "account-code");
+        let wrong = r#"{"outcome":"wrong_code","field":"code","why":"Not right."}"#;
+        type_in(&mut launcher, Field::Code, "000000");
+        answers(&mut launcher, "anna", Act::Open, wrong);
+        assert_eq!(launcher.account.text(Field::Code), "");
+        assert_eq!(launcher.account.text(Field::Password), "secret words");
+        opened(&mut launcher, "");
+        assert_eq!(launcher.account.text(Field::Password), "");
+        press(&mut launcher, "", "account-open");
+
+        let ended = r#"{"outcome":"signed_out","why":"Sign in again."}"#;
+        answers(&mut launcher, "anna", Act::Keep, ended);
+        assert!(!launcher.account.is_signed_in() && launcher.account.about.is_none());
+    }
+
+    #[test]
+    fn what_was_typed_is_forgotten() {
+        use account::{Act, Field, Message as Do};
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = page_ready(own.path());
+        opened(&mut launcher, "");
+        let secrets = [Field::Password, Field::New, Field::Again, Field::Code];
+        let fill = |launcher: &mut Launcher| {
+            let _ = launcher.update(Message::Account(Do::Unfold(Act::Password)));
+            for field in secrets {
+                type_in(launcher, field, "secret");
+            }
+        };
+        let empty =
+            |launcher: &Launcher| secrets.iter().all(|f| launcher.account.text(*f).is_empty());
+        fill(&mut launcher);
+        assert!(!empty(&launcher));
+        let wrong = r#"{"outcome":"wrong_password","field":"password","why":"Wrong."}"#;
+        answers(&mut launcher, "anna", Act::Password, wrong);
+        assert!(empty(&launcher) && launcher.account.unfolded == Some(Act::Password));
+        fill(&mut launcher);
+        escape(&mut launcher);
+        assert!(empty(&launcher) && launcher.account.unfolded.is_none());
+        fill(&mut launcher);
+        let _ = launcher.update(Message::ShowMods(false));
+        assert!(empty(&launcher) && !launcher.account.open);
+    }
+
+    #[test]
+    fn a_kept_sign_in_is_replaced_or_dropped() {
+        use account::Act;
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = page_ready(own.path());
+        // The tests that run beside this one have no kept sign-in.
+        let server = format!("https://test-page-{}.invalid", std::process::id());
+        launcher.server = Some(server.clone());
+        launcher.settings.add_account(&server, "anna");
+        kept::save(&server, "anna", "old").unwrap();
+        opened(&mut launcher, "");
+        let json =
+            r#"{"outcome":"done","did":"password","said":"Changed.","session":"t","token":"new"}"#;
+        // The page of another account is open by the time the answer comes.
+        answers(&mut launcher, "bert", Act::Everywhere, r#"{"outcome":"refused","why":"No."}"#);
+        assert_eq!(kept::load(&server, "anna").unwrap().as_str(), "old");
+        answers(&mut launcher, "anna", Act::Password, json);
+        assert_eq!(kept::load(&server, "anna").unwrap().as_str(), "new");
+        assert_eq!(
+            launcher.account.said.as_deref(),
+            Some("Changed. This launcher stays signed in.")
+        );
+        let json = r#"{"outcome":"done","did":"everywhere","said":"Signed out."}"#;
+        answers(&mut launcher, "anna", Act::Everywhere, json);
+        assert!(kept::load(&server, "anna").is_none());
+        assert_eq!(launcher.account.said.as_deref(), Some("Signed out. Sign in again to play."));
+        assert!(launcher.accounts().is_empty() && launcher.account.is_signed_in());
+    }
+
+    #[test]
+    fn recovery_codes_stay_until_they_are_kept() {
+        use account::{Act, Message as Do};
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = page_ready(own.path());
+        opened(&mut launcher, "");
+        let json =
+            r#"{"outcome":"done","did":"recovery","said":"Done.","codes":["AAAA-1","BBBB-2"]}"#;
+        answers(&mut launcher, "anna", Act::Recovery, json);
+        escape(&mut launcher);
+        let _ = launcher.update(Message::ShowMods(false));
+        let _ = launcher.update(Message::Account(Do::Of("bert".into())));
+        let _ = launcher.update(Message::Account(Do::Show));
+        assert_eq!(launcher.account.codes.len(), 2);
+        press(&mut launcher, "I have kept them", "account-codes");
+        assert!(launcher.account.codes.is_empty());
+    }
+
+    #[test]
+    fn a_new_name_shows_in_the_launcher() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = page_ready(own.path());
+        opened(&mut launcher, "");
+        assert_eq!(launcher.label("anna"), "Hero_One");
+        let json = format!(
+            r#"{{"outcome":"done","did":"name","said":"Changed.","account":{}}}}}"#,
+            ABOUT.replace("Hero_One", "Hero_Two")
+        );
+        answers(&mut launcher, "anna", account::Act::Name, &json);
+        assert_eq!(launcher.label("anna"), "Hero_Two");
+    }
+
+    #[test]
+    fn the_account_page_fits_every_window() {
+        use account::{Act, Field, Message as Do};
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = page_ready(own.path());
+        let sizes = [("least", Size::new(820.0, 580.0)), ("large-text", Size::new(820.0, 512.0))];
+        let draw = |launcher: &mut Launcher, name: &str, down: usize| {
+            for (shade, word) in [(Shade::Dark, "dark"), (Shade::Light, "light")] {
+                let _ = launcher.update(Message::Shade(shade));
+                let theme = launcher.theme.clone();
+                for (kind, size) in sizes {
+                    let mut window = keys::tests::Window::new(view::view(launcher), size);
+                    (0..down).for_each(|_| window.tab(false));
+                    window.save(&theme, &format!("account-{name}-{word}-{kind}"));
+                }
+            }
+        };
+        draw(&mut launcher, "sign-in", 0);
+        opened(&mut launcher, r#","two_factor":{"from":"app","recovery":7}"#);
+        draw(&mut launcher, "top", 0);
+        for (act, name) in [
+            (Act::Name, "name"),
+            (Act::Password, "password"),
+            (Act::Email, "email"),
+            (Act::SetUp, "two-factor"),
+            (Act::TurnOff, "turn-off"),
+            (Act::Withdraw(3), "withdraw"),
+            (Act::Delete, "delete"),
+            (Act::Everywhere, "everywhere"),
+        ] {
+            let _ = launcher.update(Message::Account(Do::Unfold(act)));
+            type_in(&mut launcher, Field::Password, "secret");
+            let stops = keys::tests::Window::new(view::view(&launcher), sizes[0].1).stops(false);
+            assert!(stops > 15, "{name}: {stops}");
+            draw(&mut launcher, name, stops / 2);
+        }
+        let json = r#"{"outcome":"done","did":"two-factor-begun","setting_up":{"from":"app",
+            "key":"JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP",
+            "address":"otpauth://totp/Example:anna?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Example"}}"#;
+        answers(&mut launcher, "anna", Act::SetUp, json);
+        assert!(launcher.account.setting_up.as_ref().is_some_and(|set| set.picture.is_some()));
+        draw(&mut launcher, "scan", 15);
     }
 }

@@ -37,6 +37,9 @@ pub struct ServerInfo {
     /// The page to make an account at, when the server takes sign-ups there.
     #[serde(default)]
     pub sign_up: Option<String>,
+    /// Whether the server has its account page for the launcher too.
+    #[serde(default)]
+    pub account: bool,
     /// The season or event that the launcher dresses for, one of [`crate::seasons::ALL`]. Without
     /// it the calendar says.
     #[serde(default)]
@@ -162,6 +165,7 @@ mod tests {
             banner: None,
             banner_link: None,
             sign_up: None,
+            account: false,
             theme: None,
         }
     }

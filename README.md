@@ -19,6 +19,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - The Screenshots tab shows the pictures that the game saves in `Documents\Trove`, and opens, copies or deletes them. A deleted one goes to the recycle bin.
 - It keeps several accounts, each with its own Play button, and several can be in the game at once. Tick some of them to start them together; their windows are then put beside each other.
 - It asks for the code of an account with two-factor sign-in.
+- The Account tab does what the server's account page does: the In-Game Name, password, email address, 2FA, apps, game logins, your data and deleting the account. It opens with the account's password and code.
 - An account can have mods of its own, or play with the shared ones.
 - Mod files of your own (`.tmod`, `.zip`, and `.tpack` modpacks) can be added, and each goes to the accounts you pick.
 - It dresses for the season or the event that the server names, with what falls over the banner standing still while a game runs, while another window is in front, and when Windows shows no animations. Settings has every theme, and none.
@@ -46,11 +47,12 @@ Every address has to be `https://`, except on your own PC.
 | `POST <login>/launcher/signin` | The game's ticket for a login name and password, and a token when the sign-in is kept |
 | `POST <login>/launcher/resume` | A new ticket for that token |
 | `POST <login>/launcher/signout` | Forgets the token |
+| `POST <login>/launcher/account/open` | Opens the account page for a login name, password and code. The other addresses under `/launcher/account` take what it gives, and are used only when `launcher.json` has `"account": true` |
 | `GET <files>/builds/<build>.json` | The build's files: path, size and SHA-256 |
 | `GET <files>/builds/launcher.json` | Optional: the newest launcher as a list of one file, its version as the build, with a `signature` |
 | `GET <files>/objects/<first 2 digits>/<SHA-256>` | One file; it takes ranges, so a stopped download goes on where it was |
 
-LibreTRV's `trvd` answers the first four, and its `trv-cdn` makes the files of the last two.
+LibreTRV's `trvd` answers the first five, and its `trv-cdn` makes the files of the last two.
 
 ## Building
 

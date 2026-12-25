@@ -16,7 +16,7 @@ use crate::mods_view::{self, TABS};
 use crate::scene::scene;
 use crate::seasons::{self, Pick};
 use crate::settings::{Shade, TextSize};
-use crate::{VERSION, shots};
+use crate::{VERSION, account_view, shots};
 
 pub type Part<'a> = Element<'a, Message>;
 
@@ -27,6 +27,10 @@ pub fn view(app: &Launcher) -> Part<'_> {
     if app.shots.open {
         let page = column![mods_view::tabs(app), shots::view(app)];
         return container(page).width(Length::Fill).height(Length::Fill).into();
+    }
+    if app.account.open {
+        let page = container(account_view::view(app)).height(Length::Fill).width(Length::Fill);
+        return column![mods_view::tabs(app), page].into();
     }
     if app.mods_open {
         let mods = container(mods_view::view(app)).height(Length::Fill).width(Length::Fill);
@@ -105,11 +109,21 @@ pub fn plain<'a>(
     reach(button, on)
 }
 
+/// [`plain`] that the keyboard is sent to by its `id`.
+pub fn plain_as(id: String, label: &str, press: Option<Message>) -> Part<'_> {
+    let on = press.is_some();
+    let button = button(iced::widget::text(label).size(15))
+        .padding([8, 16])
+        .style(look::plain_button)
+        .on_press_maybe(press);
+    keys::reach_as(id.into(), button, on)
+}
+
 pub const EYE: &str = "\u{e7b3}";
 pub const EYE_SHUT: &str = "\u{ed1a}";
 
 /// The eye that shows a login name, or hides it again. Tab passes it by unless `tab`.
-fn eye<'a>(shut: bool, press: Message, tab: bool) -> Part<'a> {
+pub fn eye<'a>(shut: bool, press: Message, tab: bool) -> Part<'a> {
     let (icon, does) =
         if shut { (EYE, "Show the login name") } else { (EYE_SHUT, "Hide the login name") };
     let icon = iced::widget::text(icon).size(16).font(iced::Font::with_name("Segoe MDL2 Assets"));
@@ -118,7 +132,7 @@ fn eye<'a>(shut: bool, press: Message, tab: bool) -> Part<'a> {
 }
 
 /// `part`, which says what it `does` under the mouse.
-fn hint<'a>(part: Part<'a>, does: &'a str) -> Part<'a> {
+pub fn hint<'a>(part: Part<'a>, does: impl iced::widget::text::IntoFragment<'a>) -> Part<'a> {
     let hint = container(words(does, 13.0, look::INK)).padding([4, 8]).style(look::dialog);
     tooltip(part, hint, tooltip::Position::Top).into()
 }
@@ -164,7 +178,8 @@ fn address(app: &Launcher) -> Part<'_> {
 
 /// The accounts, each with its own Play.
 fn accounts(app: &Launcher) -> Part<'_> {
-    let ready = matches!(app.files, Files::Ready) && app.info.is_some() && !app.signing_in;
+    let free = !app.signing_in && !app.account.is_ending();
+    let ready = matches!(app.files, Files::Ready) && app.info.is_some() && free;
     let names = app.accounts();
     let several = names.len() > 1;
     let rows = names.into_iter().map(|name| {

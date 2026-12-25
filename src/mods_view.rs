@@ -6,12 +6,12 @@ use iced::widget::{
 use iced::{Alignment, ContentFit, Length};
 
 use crate::app::{Launcher, Message};
-use crate::assign;
 use crate::keys::reach;
 use crate::look::{self, strong, words};
 use crate::mods::{Found, Message as Do, Mine, Mods, Page};
 use crate::play;
 use crate::view::{Part, link, plain, tab};
+use crate::{account_view, assign};
 
 pub fn view(app: &Launcher) -> Part<'_> {
     let mods = &app.mods;
@@ -262,7 +262,7 @@ fn middle(said: &str) -> Part<'_> {
     center(words(said, 16.0, look::INK_2)).into()
 }
 
-/// The tabs over the window: the game, its mods and its screenshots.
+/// The tabs over the window: the game, its mods, its screenshots and the account.
 pub fn tabs(app: &Launcher) -> Part<'_> {
     let count = app.mods.newer.len();
     let mods = tab("Mods", app.mods_open, Message::ShowMods(true));
@@ -270,9 +270,10 @@ pub fn tabs(app: &Launcher) -> Part<'_> {
         let updates = if count == 1 { "update" } else { "updates" };
         words(format!("{count} {updates}"), 13.0, look::MARK)
     });
-    let play = !app.mods_open && !app.shots.open;
+    let play = !app.mods_open && !app.shots.open && !app.account.open;
     let shots = tab("Screenshots", app.shots.open, Message::ShowShots);
     let tabs = row![tab("Play", play, Message::ShowMods(false)), mods].push(news).push(shots);
+    let tabs = tabs.push(account_view::heading(app));
     let newer = app.newer.as_ref().map(|version| {
         let said = words(format!("Launcher {version} is out."), 14.0, look::INK);
         row![said, link("Update it now", Message::UpdateLauncher)]

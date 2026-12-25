@@ -18,18 +18,28 @@ pub fn reach<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     on: bool,
 ) -> Element<'a, Message> {
-    Element::new(Reach { content: content.into(), on, whole: false })
+    Element::new(Reach { content: content.into(), id: None, on, whole: false })
+}
+
+/// [`reach`] for what the keyboard is sent to by its `id`.
+pub fn reach_as<'a, Message: 'a>(
+    id: Id,
+    content: impl Into<Element<'a, Message>>,
+    on: bool,
+) -> Element<'a, Message> {
+    Element::new(Reach { content: content.into(), id: Some(id), on, whole: false })
 }
 
 /// [`reach`] for what fills its part of the window: the ring is inside it.
 pub fn reach_whole<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    Element::new(Reach { content: content.into(), on: true, whole: true })
+    Element::new(Reach { content: content.into(), id: None, on: true, whole: true })
 }
 
 struct Reach<'a, Message> {
     content: Element<'a, Message>,
+    id: Option<Id>,
     on: bool,
     whole: bool,
 }
@@ -94,7 +104,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Reach<'_, Message> {
         operation: &mut dyn Operation,
     ) {
         if self.on {
-            operation.focusable(None, layout.bounds(), tree.state.downcast_mut::<State>());
+            operation.focusable(
+                self.id.as_ref(),
+                layout.bounds(),
+                tree.state.downcast_mut::<State>(),
+            );
         }
         self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
     }
@@ -223,6 +237,11 @@ pub fn step<T: Send + 'static>(back: bool, over: bool) -> Task<T> {
     moved.chain(operate(Reveal::default()))
 }
 
+/// Scrolls to what has the keyboard, and to what belongs to it above and below.
+pub fn show<T: Send + 'static>() -> Task<T> {
+    operate(Reveal { above: 140.0, below: 260.0, ..Reveal::default() })
+}
+
 /// Takes the keyboard off whatever has it.
 pub fn let_go<T: Send + 'static>() -> Task<T> {
     operate(focusable::unfocus())
@@ -231,6 +250,9 @@ pub fn let_go<T: Send + 'static>() -> Task<T> {
 /// Scrolls the list around what has the keyboard until that is seen.
 #[derive(Default)]
 struct Reveal {
+    /// How much is to be seen above and below it; above goes first.
+    above: f32,
+    below: f32,
     /// The lists around where the look is, by their number, with the part of each that is seen.
     around: Vec<Option<(usize, Rectangle)>>,
     next: Option<(usize, Rectangle)>,
@@ -264,8 +286,13 @@ impl<T: 'static> Operation<T> for Reveal {
             let by = |start: f32, end: f32, from: f32, to: f32| {
                 if start < from { start - from } else { (end - to).max(0.0) }
             };
+            let (top, bottom) = (bounds.y, bounds.y + bounds.height);
             let x = by(bounds.x, bounds.x + bounds.width, seen.x, seen.x + seen.width);
-            let y = by(bounds.y, bounds.y + bounds.height, seen.y, seen.y + seen.height);
+            let mut y = by(top, bottom, seen.y, seen.y + seen.height);
+            if y >= 0.0 {
+                let more = bottom + self.below - (seen.y + seen.height);
+                y = y.max(more.min(top - self.above - seen.y));
+            }
             self.found = Some((list, AbsoluteOffset { x, y }));
         }
     }
