@@ -144,6 +144,7 @@ mod tests {
                 size,
                 sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
                 changes: false,
+                packed: None,
             },
             signature: concat!(
                 "a80cf5135494b747130a351e8f6fe48991b0b0abd6c36c16a7ee2c71209ceac1",

@@ -15,6 +15,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - It keeps itself up to date from the server that it opens, at each start, and takes only updates signed with the key it was built with.
 - While it is open it asks the server every 10 minutes for a new build, notice or launcher, and says so without touching a running game.
 - An installed game can be played while the host of its files is down.
+- It downloads the compressed copy of a file when the host has one, and checks what it unpacks against the file's SHA-256.
 - The Home tab shows the players online, the bonus, what is on and comes next, the last contest winners and the notice, for a server with an `api`. A part that is off there is left out, and nothing about you is sent.
 - The Mods tab lists the mods in the game folder, turns them on and off, updates and removes them, and installs more, modpacks included, from the Mods hub and Trovesaurus. It uses the library of [Better Trove Tools](https://github.com/AallynReed/BetterTroveTools).
 - The Screenshots tab shows the pictures that the game saves in `Documents\Trove`, and opens, copies or deletes them. A deleted one goes to the recycle bin.
@@ -61,8 +62,9 @@ Every address has to be `https://`, except on your own PC.
 | `GET <files>/builds/<build>.json` | The build's files: path, size and SHA-256 |
 | `GET <files>/builds/launcher.json` | Optional: the newest launcher as a list of one file, its version as the build, with a `signature` |
 | `GET <files>/objects/<first 2 digits>/<SHA-256>` | One file; it takes ranges, so a stopped download goes on where it was |
+| `GET <files>/objects/<first 2 digits>/<SHA-256>.packed` | The same file compressed with gzip, asked for when the build's list gives its size as `packed`. Without it the launcher takes the file itself |
 
-LibreTRV's `trvd` answers the first five, and its `trv-cdn` makes the files of the last two.
+LibreTRV's `trvd` answers the first five, and its `trv-cdn` makes the lists of the builds and the files.
 
 An optional `api` in `launcher.json` is the `https://` address that `/api/v1/` of the server's public API follows: `"api": "https://trv.example.org"`. Without it there is no Home tab.
 

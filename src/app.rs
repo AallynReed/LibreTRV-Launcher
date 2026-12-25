@@ -793,7 +793,7 @@ impl Launcher {
                 let lacks = Lacks {
                     removed: if tidy { files::tidy(&list, &folder) } else { 0 },
                     files: lacking.len(),
-                    bytes: lacking.iter().map(|file| file.size).sum(),
+                    bytes: lacking.iter().map(|file| file.cost()).sum(),
                     all: lacking.len() == list.files.len(),
                 };
                 Ok((Arc::new(list), lacks))
@@ -1765,6 +1765,10 @@ impl Launcher {
                 return self.fail(Place::Files, why);
             }
             Message::Fetched(Ok(())) => {
+                let whole = files::lock(&self.progress.whole).take();
+                if let Some(why) = whole {
+                    self.say(&format!("Not every compressed copy could be used. {why}"));
+                }
                 self.say("The download is done.");
                 return self.check(false);
             }

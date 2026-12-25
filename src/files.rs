@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use ureq::Agent;
@@ -37,6 +38,23 @@ pub struct FileEntry {
     /// The game changes this file itself: it is fetched when missing and then left alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changes: bool,
+    /// The bytes of its compressed copy, which stands beside it with [`PACKED`] in its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packed: Option<u64>,
+}
+
+const PACKED: &str = "packed";
+
+impl FileEntry {
+    /// The bytes of the compressed copy, when there is one worth fetching.
+    fn copy(&self) -> Option<u64> {
+        self.packed.filter(|packed| (1..self.size).contains(packed))
+    }
+
+    /// The bytes that fetching it takes.
+    pub fn cost(&self) -> u64 {
+        self.copy().unwrap_or(self.size)
+    }
 }
 
 /// What the work has done so far, for the window.
@@ -47,6 +65,8 @@ pub struct Progress {
     pub stop: AtomicBool,
     /// The file begun last.
     pub file: Mutex<String>,
+    /// Why a file was fetched whole though it has a compressed copy, as of the first such file.
+    pub whole: Mutex<Option<String>>,
 }
 
 impl Progress {
@@ -334,10 +354,13 @@ pub fn missing<'a>(
 
 /// Refuses to fetch `files` into `folder` when its disk has no room for them.
 pub fn fits(folder: &Path, files: &[&FileEntry]) -> Result<(), String> {
-    let parts = fs::read_dir(folder.join(OWN).join("parts")).into_iter().flatten().flatten();
-    let there: u64 = parts.filter_map(|part| Some(part.metadata().ok()?.len())).sum();
-    let need = files.iter().map(|file| file.size).sum::<u64>().saturating_sub(there);
-    room(folder, need)
+    let parts = folder.join(OWN).join("parts");
+    let there = |file: &FileEntry| parts.join(&file.sha256).metadata().map_or(0, |at| at.len());
+    let need = files.iter().map(|file| file.size.saturating_sub(there(file))).sum::<u64>();
+    // The copies that are unpacked at one time.
+    let mut copies: Vec<u64> = files.iter().filter_map(|file| file.copy()).collect();
+    copies.sort_unstable_by(|a, b| b.cmp(a));
+    room(folder, need + copies.iter().take(WORKERS).sum::<u64>())
 }
 
 /// Refuses when the disk of `folder` has no room for `need` bytes.
@@ -374,10 +397,10 @@ pub fn fetch(
     }
     let groups: Vec<Vec<&FileEntry>> = by_hash.into_values().collect();
     progress.done.store(0, Ordering::Relaxed);
-    let total = groups.iter().map(|group| group[0].size).sum();
-    progress.total.store(total, Ordering::Relaxed);
     let parts = folder.join(OWN).join("parts");
     fs::create_dir_all(&parts).map_err(|error| cannot_write(&parts, &error))?;
+    let total = groups.iter().map(|group| left(group[0], &parts.join(&group[0].sha256))).sum();
+    progress.total.store(total, Ordering::Relaxed);
     let memory = Mutex::new(remembered(folder));
     let ours = Mutex::new(fetched(folder));
     let result = each(&groups, |group| {
@@ -432,31 +455,110 @@ pub fn each<'a, T: Sync>(
     }
 }
 
-fn download(
+/// The bytes that [`download`] counts for `file`: one that was begun whole goes on so.
+pub fn left(file: &FileEntry, part: &Path) -> u64 {
+    if part.exists() { file.size } else { file.cost() }
+}
+
+/// Fetches `file` to `part`: its compressed copy when it has one, and else, or when that copy is
+/// missing or not right, the file itself.
+pub fn download(
     agent: &Agent,
     base: &str,
     file: &FileEntry,
     part: &Path,
     progress: &Progress,
 ) -> Result<(), String> {
-    let mut tried = 0;
-    loop {
+    let failed = |miss: Miss| t!("files.could_not_be_downloaded", path = file.path, why = miss.why);
+    let hash = &file.sha256;
+    let object = format!("{base}/objects/{}/{hash}", &hash[..2]);
+    if let Some(size) = file.copy().filter(|_| !part.exists()) {
+        let copy = part.with_extension(PACKED);
+        let wanted = Wanted { url: format!("{object}.{PACKED}"), size, sha256: None };
         let mut counted = 0;
-        let miss = match attempt(agent, base, file, part, progress, &mut counted) {
+        let fetched = persist(agent, &wanted, &copy, progress, &mut counted);
+        let miss = match fetched.and_then(|()| unpack(&copy, part, file)) {
             Ok(()) => return Ok(()),
             Err(miss) if progress.stopped() => return Err(miss.why),
+            Err(miss) if miss.again == Again::Later => return Err(failed(miss)),
             Err(miss) => miss,
         };
+        let _ = fs::remove_file(&copy);
+        lock(&progress.whole).get_or_insert(failed(miss));
         progress.done.fetch_sub(counted, Ordering::Relaxed);
+        progress.total.fetch_add(file.size - size, Ordering::Relaxed);
+    }
+    let wanted = Wanted { url: object, size: file.size, sha256: Some(hash) };
+    match persist(agent, &wanted, part, progress, &mut 0) {
+        Err(miss) if progress.stopped() => Err(miss.why),
+        done => done.map_err(failed),
+    }
+}
+
+/// Unpacks `copy` to `part`, no further than the size of `file`.
+fn unpack(copy: &Path, part: &Path, file: &FileEntry) -> Result<(), Miss> {
+    let writes = |error: io::Error| Miss::new(Again::Never, cannot_write(part, &error));
+    let mut from = GzDecoder::new(File::open(copy).map_err(writes)?).take(file.size + 1);
+    let mut to = File::create(part).map_err(writes)?;
+    let (mut hasher, mut size, mut chunk) = (Sha256::new(), 0, vec![0; 64 * 1024]);
+    let right = loop {
+        match from.read(&mut chunk) {
+            Ok(0) => break size == file.size && hex(&hasher.finalize()) == file.sha256,
+            Ok(read) => {
+                if let Err(error) = to.write_all(&chunk[..read]) {
+                    let _ = fs::remove_file(part);
+                    return Err(writes(error));
+                }
+                hasher.update(&chunk[..read]);
+                size += read as u64;
+            }
+            Err(_) => break false,
+        }
+    };
+    drop(to);
+    if !right {
+        let _ = fs::remove_file(part);
+        return Err(Miss::new(Again::Never, t!("files.what_arrived_is_not_the_right")));
+    }
+    let _ = fs::remove_file(copy);
+    Ok(())
+}
+
+/// What to fetch, and what it has to be.
+struct Wanted<'a> {
+    url: String,
+    size: u64,
+    /// None for a compressed copy, which is checked once it is unpacked.
+    sha256: Option<&'a str>,
+}
+
+/// Tries until it has `wanted`. `counted` is what that added to the progress.
+fn persist(
+    agent: &Agent,
+    wanted: &Wanted<'_>,
+    part: &Path,
+    progress: &Progress,
+    counted: &mut u64,
+) -> Result<(), Miss> {
+    let mut tried = 0;
+    loop {
+        *counted = 0;
+        let miss = match attempt(agent, wanted, part, progress, counted) {
+            Ok(()) => return Ok(()),
+            Err(miss) if progress.stopped() => return Err(miss),
+            Err(miss) => miss,
+        };
+        progress.done.fetch_sub(*counted, Ordering::Relaxed);
+        *counted = 0;
         tried += 1;
         if tried == TRIES || miss.again == Again::Never {
-            return Err(t!("files.could_not_be_downloaded", path = file.path, why = miss.why));
+            return Err(miss);
         }
         if miss.again == Again::Later {
             let until = Instant::now() + Duration::from_secs(1 << (tried - 1));
             while Instant::now() < until {
                 if progress.stopped() {
-                    return Err(STOPPED.to_owned());
+                    return Err(Miss::new(Again::Never, STOPPED));
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -485,11 +587,10 @@ impl Miss {
     }
 }
 
-/// One try at `file`, going on from what `part` holds. `counted` is what it added to the progress.
+/// One try at `wanted`, going on from what `part` holds. `counted` is what it added to the progress.
 fn attempt(
     agent: &Agent,
-    base: &str,
-    file: &FileEntry,
+    wanted: &Wanted<'_>,
     part: &Path,
     progress: &Progress,
     counted: &mut u64,
@@ -499,7 +600,7 @@ fn attempt(
     let mut have = 0;
     if let Ok(mut kept) = File::open(part) {
         have = feed(&mut kept, &mut hasher).map_err(writes)?;
-        if have > file.size {
+        if have > wanted.size {
             (have, hasher) = (0, Sha256::new());
         }
     }
@@ -507,9 +608,9 @@ fn attempt(
         *counted += bytes;
         progress.done.fetch_add(bytes, Ordering::Relaxed);
     };
-    if have < file.size || file.size == 0 {
-        let hash = &file.sha256;
-        let mut asked = agent.get(format!("{base}/objects/{}/{hash}", &hash[..2]));
+    if have < wanted.size || wanted.size == 0 {
+        // Encoded on the way, a part would not go on where it broke off.
+        let mut asked = agent.get(&wanted.url).header("Accept-Encoding", "identity");
         if have > 0 {
             asked = asked.header("Range", format!("bytes={have}-"));
         }
@@ -538,7 +639,7 @@ fn attempt(
             .open(part)
             .map_err(writes)?;
         count(have);
-        let mut from = answer.into_body().into_reader().take(file.size - have + 1);
+        let mut from = answer.into_body().into_reader().take(wanted.size - have + 1);
         let mut chunk = vec![0; 64 * 1024];
         loop {
             if progress.stopped() {
@@ -559,10 +660,11 @@ fn attempt(
     } else {
         count(have);
     }
-    if have < file.size {
+    if have < wanted.size {
         return Err(Miss::new(Again::Later, t!("files.the_download_broke_off")));
     }
-    if have != file.size || hex(&hasher.finalize()) != file.sha256 {
+    let right = wanted.sha256.is_none_or(|sha256| hex(&hasher.finalize()) == sha256);
+    if have != wanted.size || !right {
         let _ = fs::remove_file(part);
         return Err(Miss::new(Again::Now, t!("files.what_arrived_is_not_the_right")));
     }
@@ -653,7 +755,90 @@ mod tests {
 
     fn entry(path: &str, body: &[u8]) -> FileEntry {
         let sha256 = hex(&Sha256::digest(body));
-        FileEntry { path: path.into(), size: body.len() as u64, sha256, changes: false }
+        let size = body.len() as u64;
+        FileEntry { path: path.into(), size, sha256, changes: false, packed: None }
+    }
+
+    fn gzip(body: &[u8]) -> Vec<u8> {
+        let mut packer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        packer.write_all(body).unwrap();
+        packer.finish().unwrap()
+    }
+
+    /// Serves `pages` by the end of their path; the paths asked for.
+    fn pages(pages: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let Some(Ok(first)) = lines.next() else { continue };
+                let rest = lines.map_while(Result::ok).take_while(|line| !line.is_empty());
+                let encoded = |line: &String| line.to_lowercase().starts_with("accept-encoding");
+                let encoded = rest.filter(encoded).any(|line| !line.ends_with("identity"));
+                assert!(!encoded, "a file is asked for as it is");
+                let path = first.split(' ').nth(1).unwrap().to_owned();
+                let page = pages.iter().find(|(end, _)| path.ends_with(end));
+                let (status, body) =
+                    page.map_or(("404 Not Found", &[][..]), |(_, body)| ("200 OK", body));
+                lock(&log).push(path.rsplit('/').next().unwrap().to_owned());
+                let size = body.len();
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {size}\r\n");
+                let _ = stream.write_all(format!("{head}Connection: close\r\n\r\n").as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        (base, asked)
+    }
+
+    #[test]
+    fn a_compressed_copy_is_fetched_and_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = b"many words ".repeat(20_000);
+        let copy = gzip(&body);
+        let packed = Some(copy.len() as u64);
+        let file = FileEntry { packed, ..entry("a.txt", &body) };
+        let name = format!("{}.packed", file.sha256);
+        let (base, asked) = pages(vec![(name.clone(), copy)]);
+        let progress = Progress::default();
+        fits(dir.path(), &[&file]).unwrap();
+        fetch(&server::agent(), &base, dir.path(), &[&file], &progress).unwrap();
+        assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), body);
+        assert_eq!(*lock(&asked), [name]);
+        assert_eq!(progress.total.load(Ordering::Relaxed), file.cost());
+        assert_eq!(progress.done.load(Ordering::Relaxed), file.cost());
+        assert!(!dir.path().join(OWN).join("parts").exists());
+        assert!(lock(&progress.whole).is_none());
+    }
+
+    #[test]
+    fn a_bad_copy_gives_way_to_the_file() {
+        let body = b"many words ".repeat(20_000);
+        let copies = [
+            None,
+            Some(b"no gzip at all".to_vec()),
+            Some(gzip(b"something else")),
+            Some(gzip(&vec![0; 50_000_000])),
+            Some(gzip(&body)[..100].to_vec()),
+        ];
+        for copy in copies {
+            let dir = tempfile::tempdir().unwrap();
+            let packed = Some(copy.as_ref().map_or(99, Vec::len) as u64);
+            let file = FileEntry { packed, ..entry("a.txt", &body) };
+            let whole = (file.sha256.clone(), body.clone());
+            let copy = copy.map(|copy| (format!("{}.packed", file.sha256), copy));
+            let (base, asked) = pages(copy.into_iter().chain([whole]).collect());
+            let progress = Progress::default();
+            fetch(&server::agent(), &base, dir.path(), &[&file], &progress).unwrap();
+            assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), body);
+            assert_eq!(lock(&asked).last(), Some(&file.sha256));
+            assert_eq!(progress.total.load(Ordering::Relaxed), file.size);
+            assert_eq!(progress.done.load(Ordering::Relaxed), file.size);
+            assert!(lock(&progress.whole).as_ref().is_some_and(|why| why.contains("a.txt")));
+        }
     }
 
     /// Serves `bodies` by hash with ranges; each request's range is kept. `cut` ends the first
