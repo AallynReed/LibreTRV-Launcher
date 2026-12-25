@@ -49,7 +49,7 @@ jobs:
           New-Item -ItemType Directory out | Out-Null
           Copy-Item target/release/LibreTRV-Launcher.exe out/
           $hash = (Get-FileHash out/LibreTRV-Launcher.exe -Algorithm SHA256).Hash.ToLower()
-          Set-Content -NoNewline out/SHA256SUMS "$hash  LibreTRV-Launcher.exe`n"
+          Set-Content -Path out/SHA256SUMS -Value "$hash  LibreTRV-Launcher.exe`n" -NoNewline
           $kind = @()
           if ($env:TAG -match '[a-z]$') { $kind = @('--prerelease') }
           gh release create $env:TAG out/LibreTRV-Launcher.exe out/SHA256SUMS --title "LibreTRV Launcher $env:TAG" --notes-file .github/release-notes.md --verify-tag @kind
