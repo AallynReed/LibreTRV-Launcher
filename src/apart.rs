@@ -6,8 +6,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-const FOLDERS: &str = "Accounts";
+pub const FOLDERS: &str = "Accounts";
 const MODS: &str = "mods";
+/// The folder of a game without mods.
+pub const BARE: &str = "without mods";
 
 /// Where the game folder of the account `name` is, inside the shared `game` folder.
 pub fn folder(game: &Path, name: &str) -> PathBuf {
@@ -33,7 +35,7 @@ pub fn prepare(game: &Path, name: &str) -> Result<PathBuf, String> {
 
 /// A game folder without any mods.
 pub fn bare(game: &Path) -> Result<PathBuf, String> {
-    let own = game.join(FOLDERS).join("without mods");
+    let own = game.join(FOLDERS).join(BARE);
     let mods = own.join(MODS);
     let _ = fs::remove_dir_all(&mods);
     fs::create_dir_all(&mods)
@@ -57,7 +59,8 @@ fn line_up(game: &Path, own: &Path) -> io::Result<()> {
             continue;
         }
         let (from, to) = (entry.path(), own.join(&name));
-        if entry.file_type()?.is_dir() {
+        // A folder may be a link of the player's own.
+        if from.is_dir() {
             if junction::get_target(&to).is_ok_and(|target| target == from) {
                 continue;
             }
@@ -80,7 +83,7 @@ fn line_up(game: &Path, own: &Path) -> io::Result<()> {
 }
 
 /// Removes a link, never what it leads to.
-fn unlink(path: &Path) -> io::Result<()> {
+pub fn unlink(path: &Path) -> io::Result<()> {
     let Ok(about) = fs::symlink_metadata(path) else {
         return Ok(());
     };

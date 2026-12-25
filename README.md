@@ -9,7 +9,8 @@ It is an alpha version. Not affiliated with or endorsed by Gamigo or Trion World
 Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/LibreTRV-Launcher/releases) and run it. Press Install, sign in with your server account and press Play.
 
 - The game goes to a folder of its own, `%LOCALAPPDATA%\LibreTRV\Game`, or the one you choose in Settings. The launcher refuses the folders of Glyph and Steam, and any other that has a game it did not put there, so it never touches an official install.
-- Each file is checked against the server's list before it is used. "Check every file" in Settings repairs a damaged install.
+- Choosing another folder offers to take the installed game along. The old one is removed only once the new one is whole.
+- Each file is checked against the server's list before it is used. "Check every file" in Settings repairs a damaged install. Files that a newer build no longer has are removed, never your mods, `Trove.cfg` or anything the launcher did not fetch.
 - The first start puts the launcher in `%LOCALAPPDATA%\LibreTRV`, with shortcuts on the desktop and in the Start menu. It needs no admin rights. To remove it, delete that folder and the shortcuts.
 - It keeps itself up to date from the server that it opens, at each start, and takes only updates signed with the key it was built with.
 - While it is open it asks the server every 10 minutes for a new build, notice or launcher, and says so without touching a running game.

@@ -153,6 +153,11 @@ impl Settings {
         }
     }
 
+    /// Whether the game is in the folder that the launcher makes when none is chosen.
+    pub fn default_folder(&self, own: &Path) -> bool {
+        self.game_folder(own) == own.join("Game")
+    }
+
     pub fn game_folder(&self, own: &Path) -> PathBuf {
         self.folder.clone().unwrap_or_else(|| own.join("Game"))
     }

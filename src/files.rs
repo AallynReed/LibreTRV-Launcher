@@ -20,7 +20,7 @@ const WORKERS: usize = 8;
 const TRIES: u32 = 5;
 
 /// The launcher's own folder inside the game folder.
-const OWN: &str = ".libretrv";
+pub const OWN: &str = ".libretrv";
 
 /// The files of a build, `builds/<build>.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,7 +50,7 @@ pub struct Progress {
 }
 
 impl Progress {
-    fn stopped(&self) -> bool {
+    pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
 }
@@ -116,6 +116,124 @@ pub fn kept_list(folder: &Path, build: &str) -> Option<FileList> {
     checked(list, build).ok()
 }
 
+/// The files that the launcher put in the game folder, by path, with their SHA-256. One that the
+/// game changes itself is not among them.
+type Fetched = BTreeMap<String, String>;
+
+fn fetched_file(folder: &Path) -> PathBuf {
+    folder.join(OWN).join("fetched.json")
+}
+
+/// The files of the build that `folder` was checked against last.
+pub fn last_list(folder: &Path) -> Vec<FileEntry> {
+    let list = fs::read(list_file(folder)).ok();
+    let list = list.and_then(|text| serde_json::from_slice::<FileList>(&text).ok());
+    list.map(|list| list.files).unwrap_or_default()
+}
+
+/// What the launcher fetched into `folder`. An older launcher wrote only its list and what it
+/// checked against it; those files are then the ones.
+pub fn fetched(folder: &Path) -> Fetched {
+    if let Ok(text) = fs::read(fetched_file(folder)) {
+        return serde_json::from_slice(&text).unwrap_or_default();
+    }
+    let checked = remembered(folder);
+    let ours = last_list(folder)
+        .into_iter()
+        .filter(|file| !file.changes && checked.contains_key(&file.path));
+    ours.map(|file| (file.path, file.sha256)).collect()
+}
+
+fn write_fetched(folder: &Path, files: &Fetched) -> io::Result<()> {
+    let new = fetched_file(folder).with_extension("new");
+    fs::write(&new, serde_json::to_vec(files)?)?;
+    fs::rename(new, fetched_file(folder))
+}
+
+/// Removes the files of `folder` that the launcher fetched for an earlier build and that `list` no
+/// longer has. One that is not as it was fetched stays. Returns how many went.
+pub fn tidy(list: &FileList, folder: &Path) -> usize {
+    if is_foreign(folder) {
+        return 0;
+    }
+    let now: std::collections::HashSet<String> =
+        list.files.iter().map(|file| file.path.to_lowercase()).collect();
+    let mut kept = Fetched::new();
+    let mut gone = 0;
+    for (path, sha256) in fetched(folder) {
+        if now.contains(&path.to_lowercase()) {
+            kept.insert(path, sha256);
+        } else if remove_fetched(folder, &path, &sha256).unwrap_or_else(|_| {
+            kept.insert(path, sha256);
+            false
+        }) {
+            gone += 1;
+        }
+    }
+    let _ = write_fetched(folder, &kept);
+    gone
+}
+
+/// Removes the file at `path` when it is still the one fetched, and the folders that it leaves
+/// empty. False when it stays; an error when it is worth another try.
+pub fn remove_fetched(folder: &Path, path: &str, sha256: &str) -> io::Result<bool> {
+    let first = path.split('/').next().unwrap_or_default();
+    let players = ["mods", "accounts", "trove.cfg"].contains(&first.to_lowercase().as_str());
+    let at = folder.join(path);
+    if players || !inside(path) || !at.is_file() || hash_of(&at)? != sha256 {
+        return Ok(false);
+    }
+    fs::remove_file(&at)?;
+    let above = Path::new(path).ancestors().skip(1).filter(|part| !part.as_os_str().is_empty());
+    for part in above {
+        if fs::remove_dir(folder.join(part)).is_err() {
+            break;
+        }
+    }
+    Ok(true)
+}
+
+/// How a game folder came to be: the launcher made it, or only filled an empty one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Made {
+    Folder,
+    Inside,
+}
+
+const MADE: &str = "made";
+
+/// Whether everything in `folder` came there with the launcher's game; none when it held something
+/// else before, or when that is not known.
+pub fn made(folder: &Path) -> Option<Made> {
+    match fs::read_to_string(folder.join(OWN).join(MADE)).ok()?.as_str() {
+        "folder" => Some(Made::Folder),
+        "inside" => Some(Made::Inside),
+        _ => None,
+    }
+}
+
+pub fn write_made(folder: &Path, made: Made) -> io::Result<()> {
+    fs::create_dir_all(folder.join(OWN))?;
+    let word = if made == Made::Folder { "folder" } else { "inside" };
+    fs::write(folder.join(OWN).join(MADE), word)
+}
+
+/// Writes down that the launcher made `folder`, for one that an older launcher made.
+pub fn adopt(folder: &Path) {
+    if made(folder).is_none() && folder.join(OWN).exists() && !is_foreign(folder) {
+        let _ = write_made(folder, Made::Folder);
+    }
+}
+
+/// How a game put in `folder` now would be [`made`].
+pub fn would_be_made(folder: &Path) -> Option<Made> {
+    match fs::read_dir(folder).map(|mut inside| inside.next().is_none()) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Made::Folder),
+        Ok(true) => Some(Made::Inside),
+        _ => None,
+    }
+}
+
 /// In the launcher's own folder when the game around it was there first.
 const FOREIGN: &str = "found";
 
@@ -172,6 +290,8 @@ pub fn missing<'a>(
         let marked = fs::create_dir_all(&own).and_then(|()| fs::write(own.join(FOREIGN), ""));
         marked.map_err(|error| cannot_write(&own, &error))?;
     }
+    let making = would_be_made(folder);
+    let _ = fs::remove_file(folder.join(OWN).join("moving"));
     let before = if every { Memory::new() } else { remembered(folder) };
     let now = Mutex::new(Memory::new());
     let lacking = Mutex::new(Vec::new());
@@ -200,7 +320,13 @@ pub fn missing<'a>(
         progress.done.fetch_add(file.size, Ordering::Relaxed);
         Ok(())
     })?;
+    // Written before the list of an earlier build is forgotten.
+    let fetched = fetched(folder);
     remember(folder, &lock(&now));
+    let _ = write_fetched(folder, &fetched);
+    if let Some(made) = making {
+        let _ = write_made(folder, made);
+    }
     let mut lacking = std::mem::take(&mut *lock(&lacking));
     lacking.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(lacking)
@@ -211,6 +337,11 @@ pub fn fits(folder: &Path, files: &[&FileEntry]) -> Result<(), String> {
     let parts = fs::read_dir(folder.join(OWN).join("parts")).into_iter().flatten().flatten();
     let there: u64 = parts.filter_map(|part| Some(part.metadata().ok()?.len())).sum();
     let need = files.iter().map(|file| file.size).sum::<u64>().saturating_sub(there);
+    room(folder, need)
+}
+
+/// Refuses when the disk of `folder` has no room for `need` bytes.
+pub fn room(folder: &Path, need: u64) -> Result<(), String> {
     let whole = std::path::absolute(folder).unwrap_or_else(|_| folder.to_owned());
     let Ok(disks) = sysinfo::Disks::new_with_refreshed_list() else {
         return Ok(());
@@ -248,6 +379,7 @@ pub fn fetch(
     let parts = folder.join(OWN).join("parts");
     fs::create_dir_all(&parts).map_err(|error| cannot_write(&parts, &error))?;
     let memory = Mutex::new(remembered(folder));
+    let ours = Mutex::new(fetched(folder));
     let result = each(&groups, |group| {
         let part = parts.join(&group[0].sha256);
         lock(&progress.file).clone_from(&group[0].path);
@@ -255,6 +387,9 @@ pub fn fetch(
         for (place, file) in group.iter().enumerate() {
             let to = folder.join(&file.path);
             put(&part, &to, place + 1 == group.len()).map_err(|error| cannot_write(&to, &error))?;
+            if !file.changes {
+                lock(&ours).insert(file.path.clone(), file.sha256.clone());
+            }
             if let Some(found) = seen(&to, &file.sha256) {
                 lock(&memory).insert(file.path.clone(), found);
             }
@@ -262,6 +397,9 @@ pub fn fetch(
         Ok(())
     });
     remember(folder, &lock(&memory));
+    let written = write_fetched(folder, &lock(&ours));
+    let result =
+        result.and_then(|()| written.map_err(|error| cannot_write(&fetched_file(folder), &error)));
     if result.is_ok() {
         let _ = fs::remove_dir_all(&parts);
     }
@@ -269,7 +407,7 @@ pub fn fetch(
 }
 
 /// Runs `work` on each of `items`, [`WORKERS`] at a time, until one fails.
-fn each<'a, T: Sync>(
+pub fn each<'a, T: Sync>(
     items: &'a [T],
     work: impl Fn(&'a T) -> Result<(), String> + Sync,
 ) -> Result<(), String> {
@@ -444,7 +582,7 @@ fn put(part: &Path, to: &Path, last: bool) -> io::Result<()> {
     fs::rename(&beside, to)
 }
 
-fn cannot_write(path: &Path, error: &io::Error) -> String {
+pub fn cannot_write(path: &Path, error: &io::Error) -> String {
     match error.kind() {
         io::ErrorKind::StorageFull => "The disk is full.".into(),
         io::ErrorKind::PermissionDenied => {
@@ -695,6 +833,67 @@ mod tests {
         assert!(is_foreign(&other));
         check(&other).unwrap();
         assert!(is_foreign(&other), "a check does not make it the launcher's");
+    }
+
+    #[test]
+    fn files_that_a_newer_build_lacks_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("Game");
+        let bodies = [b"one".to_vec(), b"two".to_vec()];
+        let (base, _) = serve(bodies.to_vec(), None);
+        let config = FileEntry { changes: true, ..entry("other.cfg", b"one") };
+        let paths = ["a.exe", "ui/Old/a.swf", "ui/old2.swf", "changed", "mods/x.tmod", "Trove.cfg"];
+        let mut files: Vec<FileEntry> = paths.iter().map(|path| entry(path, b"one")).collect();
+        files.push(config);
+        let old = FileList { build: "A".into(), files };
+        let progress = Progress::default();
+        let all = missing(&old, &game, false, &progress).unwrap();
+        fetch(&server::agent(), &base, &game, &all, &progress).unwrap();
+        keep_list(&game, &old);
+        let put = |path: &str, text: &str| fs::write(game.join(path), text).unwrap();
+        put("changed", "the player's");
+        put("ui/own.txt", "the player's");
+        assert_eq!(tidy(&old, &game), 0);
+
+        let files = vec![entry("A.EXE", b"one"), entry("new", b"two")];
+        let new = FileList { build: "B".into(), files };
+        // An install by a launcher that did not write down what it fetched.
+        fs::remove_file(fetched_file(&game)).unwrap();
+        let lacking = missing(&new, &game, true, &progress).unwrap();
+        assert_eq!(lacking.len(), 1);
+        keep_list(&game, &new);
+        assert!(game.join("ui/Old/a.swf").exists(), "a check removes nothing");
+        fetch(&server::agent(), &base, &game, &lacking, &progress).unwrap();
+        assert_eq!(tidy(&new, &game), 2);
+        for stays in
+            ["a.exe", "new", "changed", "ui/own.txt", "mods/x.tmod", "Trove.cfg", "other.cfg"]
+        {
+            assert!(game.join(stays).exists(), "{stays}");
+        }
+        assert!(!game.join("ui/Old").exists() && !game.join("ui/old2.swf").exists());
+        assert_eq!(tidy(&new, &game), 0);
+
+        let empty = FileList { build: "C".into(), files: Vec::new() };
+        fs::write(game.join(OWN).join(FOREIGN), "").unwrap();
+        assert_eq!(tidy(&empty, &game), 0, "another's game is left alone");
+    }
+
+    #[test]
+    fn a_folder_remembers_who_made_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = FileList { build: "B".into(), files: vec![entry("x", b"x")] };
+        let check = |name: &str| {
+            let folder = dir.path().join(name);
+            missing(&list, &folder, false, &Progress::default()).unwrap();
+            missing(&list, &folder, false, &Progress::default()).unwrap();
+            made(&folder)
+        };
+        fs::create_dir(dir.path().join("empty")).unwrap();
+        fs::create_dir(dir.path().join("full")).unwrap();
+        fs::write(dir.path().join("full/diary.txt"), "").unwrap();
+        assert_eq!(check("none"), Some(Made::Folder));
+        assert_eq!(check("empty"), Some(Made::Inside));
+        assert_eq!(check("full"), None);
     }
 
     #[test]

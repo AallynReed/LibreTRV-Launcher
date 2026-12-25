@@ -9,7 +9,7 @@ use iced::widget::{
 use iced::{Alignment, Color, ContentFit, Element, Length, mouse};
 
 use crate::VERSION;
-use crate::app::{Files, Launcher, Message, Place};
+use crate::app::{Files, Launcher, Message, Move, Place};
 use crate::files;
 use crate::look::{self, strong, words};
 use crate::mods_view::{self, TABS};
@@ -264,6 +264,13 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
             }
             ("Update", true, format!("{} {files} to download, {size}.", lacks.files))
         }
+        Files::Moving => {
+            let total = app.progress.total.load(Ordering::Relaxed);
+            let done = look::size(app.progress.done.load(Ordering::Relaxed));
+            let so_far = format!(" {done} of {}.", look::size(total));
+            let so_far = if total > 0 { so_far } else { String::new() };
+            ("Stop", true, format!("Moving the game.{so_far}"))
+        }
         Files::Fetching => {
             let done = look::size(app.progress.done.load(Ordering::Relaxed));
             let total = look::size(app.progress.total.load(Ordering::Relaxed));
@@ -333,16 +340,41 @@ fn game(app: &Launcher) -> Part<'_> {
         .into()
 }
 
+/// Whether the game goes along to the folder just chosen.
+fn move_question(asked: &Move) -> Part<'_> {
+    let to = words(format!("Chosen: {}", asked.to.display()), 15.0, look::INK);
+    let (said, buttons) = match &asked.why {
+        None => (
+            "Move the installed game there, or leave it and install the game again there?",
+            row![
+                plain("Move the game", Some(Message::MoveTo(true))),
+                plain("Install again", Some(Message::MoveTo(false))),
+            ],
+        ),
+        Some(why) => {
+            (why.as_str(), row![plain("Use it without moving", Some(Message::MoveTo(false)))])
+        }
+    };
+    let buttons = buttons.push(link("Cancel", Message::MoveEnd)).spacing(12);
+    column![to, words(said, 14.0, look::INK_2), buttons.align_y(Alignment::Center)]
+        .spacing(8)
+        .into()
+}
+
 fn settings(app: &Launcher) -> Part<'_> {
     let free = !app.busy() && app.games.is_empty();
     let choose = plain("Choose another folder", free.then_some(Message::ChooseFolder));
     let check = free && app.info.is_some();
     let check = plain("Check every file", check.then_some(Message::CheckAll));
     let caption = |text| words(text, 13.0, look::INK_2);
+    let folder: Part = match &app.moving {
+        Some(asked) => move_question(asked),
+        None => row![choose, check].spacing(10).into(),
+    };
     let mut card = column![
         strong("Settings", 20.0),
         column![caption("Game folder"), words(app.folder().display().to_string(), 15.0, look::INK)],
-        row![choose, check].spacing(10),
+        folder,
     ]
     .push(trouble(app, Place::Files))
     .spacing(14);

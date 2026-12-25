@@ -10,6 +10,7 @@ mod log;
 mod look;
 mod mods;
 mod mods_view;
+mod moving;
 mod one;
 mod play;
 mod server;

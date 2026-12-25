@@ -21,7 +21,7 @@ use crate::mods::{self, Mods};
 use crate::play::{self, Game, Refused, SignedIn};
 use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings};
-use crate::{VERSION, apart, kept, look, one, update, view};
+use crate::{VERSION, apart, kept, look, moving, one, update, view};
 
 /// A sign-in is good for 12 hours on the server; the launcher asks again a little before.
 const SIGN_IN_LASTS: Duration = Duration::from_secs(11 * 3600);
@@ -114,6 +114,12 @@ pub enum Message {
     Fetched(Result<(), String>),
     SignedIn(Result<Box<SignedIn>, Refused>),
     Folder(Option<PathBuf>),
+    /// Moves the game to the folder asked about, or uses that folder without the game.
+    MoveTo(bool),
+    MoveEnd,
+    /// The game moved from the first folder to the second; true when the first is still there.
+    Moved(PathBuf, PathBuf, Result<bool, String>),
+    OldGone(Result<(), String>),
 }
 
 /// What the game folder lacks.
@@ -123,6 +129,8 @@ pub struct Lacks {
     pub bytes: u64,
     /// Nothing of the game is there yet.
     pub all: bool,
+    /// How many files of an earlier build were removed.
+    pub removed: usize,
 }
 
 pub enum Files {
@@ -130,7 +138,16 @@ pub enum Files {
     Checking,
     Lacking(Arc<FileList>, Lacks),
     Fetching,
+    /// The game is on its way to another folder.
+    Moving,
     Ready,
+}
+
+/// The question whether the game goes along to another folder.
+pub struct Move {
+    pub to: PathBuf,
+    /// Why it cannot.
+    pub why: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,6 +214,7 @@ pub struct Launcher {
     pub settings_open: bool,
     /// The details for a help request were just copied.
     pub copied: bool,
+    pub moving: Option<Move>,
     pub mods_open: bool,
     pub mods: Mods,
     /// The account whose mods the Mods tab shows; none for the shared ones.
@@ -255,6 +273,7 @@ impl Launcher {
             trouble: None,
             settings_open: false,
             copied: false,
+            moving: None,
             mods_open: false,
             mods: Mods::new(),
             mods_of: None,
@@ -415,7 +434,7 @@ impl Launcher {
     }
 
     pub fn busy(&self) -> bool {
-        matches!(self.files, Files::Checking | Files::Fetching)
+        matches!(self.files, Files::Checking | Files::Fetching | Files::Moving)
     }
 
     /// Bytes a second and seconds left of the download, once they can be told.
@@ -563,13 +582,19 @@ impl Launcher {
             return self.fail(Place::Files, why.into());
         };
         let build = info.build.clone();
+        let (free, default) = (self.games.is_empty(), self.settings.default_folder(&self.own));
         self.progress = Arc::default();
         self.files = Files::Checking;
         let (agent, progress) = (self.agent.clone(), Arc::clone(&self.progress));
         work(move || {
             let look = |list: FileList| {
                 let lacking = files::missing(&list, &folder, every, &progress)?;
+                if default {
+                    files::adopt(&folder);
+                }
+                let tidy = lacking.is_empty() && free;
                 let lacks = Lacks {
+                    removed: if tidy { files::tidy(&list, &folder) } else { 0 },
                     files: lacking.len(),
                     bytes: lacking.iter().map(|file| file.size).sum(),
                     all: lacking.len() == list.files.len(),
@@ -814,7 +839,7 @@ impl Launcher {
                 let list = Arc::clone(list);
                 self.fetch(list)
             }
-            Files::Fetching => {
+            Files::Fetching | Files::Moving => {
                 self.progress.stop.store(true, Ordering::Relaxed);
                 Task::none()
             }
@@ -868,6 +893,7 @@ impl Launcher {
             Files::Lacking(_, lacks) if lacks.all => "not installed",
             Files::Lacking(..) => "needs an update",
             Files::Fetching => "downloading",
+            Files::Moving => "being moved",
             Files::Ready => "ready",
         };
         let windows = sysinfo::System::long_os_version().unwrap_or_else(|_| "unknown".into());
@@ -1072,7 +1098,12 @@ impl Launcher {
             {
                 return self.check(false);
             }
-            Message::Checked(Ok((_, lacks))) if lacks.files == 0 => self.files = Files::Ready,
+            Message::Checked(Ok((_, lacks))) if lacks.files == 0 => {
+                if lacks.removed > 0 {
+                    self.say(&format!("{} files of an earlier build removed.", lacks.removed));
+                }
+                self.files = Files::Ready;
+            }
             Message::Checked(Ok((list, lacks))) => {
                 self.say(&format!("{} files to download.", lacks.files));
                 self.files = Files::Lacking(list, lacks);
@@ -1105,16 +1136,79 @@ impl Launcher {
                 {
                     return self.fail(Place::Files, why);
                 }
-                self.settings.folder = Some(folder);
-                self.trouble = None;
-                self.save();
-                return self.check(false);
+                let from = self.folder();
+                if moving::has_game(&from) && !moving::has_game(&folder) {
+                    let why = moving::may_move(&from, &folder).err();
+                    self.moving = Some(Move { to: folder, why });
+                    return Task::none();
+                }
+                return self.take_folder(folder);
+            }
+            Message::MoveEnd => self.moving = None,
+            Message::MoveTo(along) => {
+                let free = self.games.is_empty() && !self.busy();
+                let Some(asked) = self.moving.take_if(|_| free) else {
+                    return Task::none();
+                };
+                if !along {
+                    return self.take_folder(asked.to);
+                }
+                return self.move_game(asked.to);
+            }
+            Message::Moved(from, to, done) => return self.moved(from, to, done),
+            Message::OldGone(done) => {
+                if let Err(why) = done {
+                    return self.fail(Place::Files, why);
+                }
             }
         }
         Task::none()
     }
 
+    fn take_folder(&mut self, folder: PathBuf) -> Task<Message> {
+        self.settings.folder = Some(folder);
+        self.trouble = None;
+        self.save();
+        self.check(false)
+    }
+
+    fn move_game(&mut self, to: PathBuf) -> Task<Message> {
+        self.close_settings();
+        self.trouble = None;
+        self.progress = Arc::default();
+        self.files = Files::Moving;
+        let (from, progress) = (self.folder(), Arc::clone(&self.progress));
+        work(move || {
+            let done = moving::run(&from, &to, &progress);
+            Message::Moved(from, to, done)
+        })
+    }
+
+    fn moved(&mut self, from: PathBuf, to: PathBuf, done: Result<bool, String>) -> Task<Message> {
+        self.files = Files::Unknown;
+        let old_there = match done {
+            Ok(old_there) => old_there,
+            Err(why) => {
+                let check = self.check(false);
+                if why != files::STOPPED {
+                    self.trouble = Some((Place::Files, why));
+                }
+                return check;
+            }
+        };
+        self.say("The game moved to another folder.");
+        self.settings.folder = Some(to.clone());
+        // The old game goes only once the new place is written down.
+        let old = match self.settings.save(&self.own) {
+            Ok(()) if old_there => work(move || Message::OldGone(moving::remove_old(&from, &to))),
+            Ok(()) => Task::none(),
+            Err(why) => self.fail(Place::Files, why),
+        };
+        Task::batch([old, self.check(false)])
+    }
+
     fn close_settings(&mut self) {
+        self.moving = None;
         self.settings_open = false;
         self.copied = false;
     }
@@ -1309,7 +1403,7 @@ impl Launcher {
             Named::Enter
                 if !self.settings_open
                     && !self.mods_open
-                    && !matches!(self.files, Files::Fetching) =>
+                    && !matches!(self.files, Files::Fetching | Files::Moving) =>
             {
                 return self.main();
             }
@@ -1537,7 +1631,7 @@ pub mod tests {
         press(&mut launcher, "", "news");
 
         let list = |build: &str| Arc::new(FileList { build: build.into(), files: Vec::new() });
-        let lacks = Lacks { files: 2, bytes: 2_000_000, all: false };
+        let lacks = Lacks { files: 2, bytes: 2_000_000, ..Lacks::default() };
         launcher.files = Files::Fetching;
         let files = Some("https://files.example.org".to_owned());
         let build = ServerInfo { build: "Y".into(), files, ..news };
@@ -1552,6 +1646,30 @@ pub mod tests {
         assert_eq!(press(&mut launcher, "Update", "new-build"), 1);
         assert_eq!(launcher.games.len(), 1);
         assert!(launcher.trouble.as_ref().is_some_and(|(_, why)| why.contains("Close the game")));
+    }
+
+    #[test]
+    fn the_game_goes_along_to_another_folder() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        let (from, to) = (own.path().join("Game"), own.path().join("Other"));
+        files::write_made(&from, files::Made::Folder).unwrap();
+        let full = own.path().join("full");
+        std::fs::create_dir(&full).unwrap();
+        std::fs::write(full.join("diary.txt"), "").unwrap();
+        launcher.settings_open = true;
+        let _ = launcher.update(Message::Folder(Some(full)));
+        press(&mut launcher, "Cancel", "move-not");
+        assert!(launcher.moving.is_none() && launcher.folder() == from);
+        let _ = launcher.update(Message::Folder(Some(to.clone())));
+        press(&mut launcher, "Move the game", "move");
+        assert!(matches!(launcher.files, Files::Moving) && !launcher.settings_open);
+        press(&mut launcher, "", "moving");
+        wait_for(&to.join(play::EXE));
+        let _ = launcher.update(Message::Moved(from.clone(), to.clone(), Ok(false)));
+        assert_eq!(launcher.folder(), to);
+        assert_eq!(Settings::load(own.path()).folder, Some(to));
+        assert!(!from.exists() && launcher.trouble.is_none());
     }
 
     #[test]
