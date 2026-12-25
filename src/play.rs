@@ -8,6 +8,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use ureq::Agent;
 use zeroize::Zeroizing;
 
@@ -140,6 +141,8 @@ enum Process {
 /// A running game as the launcher remembers it past its own end.
 #[derive(Clone, Serialize, Deserialize)]
 struct Trace {
+    #[serde(default)]
+    server: String,
     name: String,
     id: u32,
     started: u64,
@@ -147,7 +150,7 @@ struct Trace {
 
 impl Trace {
     fn of(name: &str, id: u32) -> Option<Self> {
-        Some(Self { name: name.to_owned(), id, started: started(id)? })
+        Some(Self { server: String::new(), name: name.to_owned(), id, started: started(id)? })
     }
 
     fn runs(&self) -> bool {
@@ -166,27 +169,33 @@ fn started(id: u32) -> Option<u64> {
 const GAMES: &str = "games.json";
 
 /// Writes down which games run, for the next launcher.
-pub fn remember(own: &Path, games: &[Game]) {
+pub fn remember<'a>(own: &Path, games: impl Iterator<Item = (&'a str, &'a Game)>) {
     let traces: Vec<Trace> = games
-        .iter()
-        .filter_map(|game| match &game.process {
-            Process::Own(child) => Trace::of(&game.name, child.id()),
-            Process::Found(trace) => Some(trace.clone()),
+        .filter_map(|(server, game)| {
+            let trace = match &game.process {
+                Process::Own(child) => Trace::of(&game.name, child.id())?,
+                Process::Found(trace) => trace.clone(),
+            };
+            Some(Trace { server: server.to_owned(), ..trace })
         })
         .collect();
     let _ = fs::write(own.join(GAMES), serde_json::to_vec(&traces).unwrap_or_default());
 }
 
-/// The games of an earlier launcher that still run.
-pub fn running(own: &Path) -> Vec<Game> {
+/// The games of an earlier launcher that still run, each with its server's address, which is empty
+/// when that launcher knew only one.
+pub fn running(own: &Path) -> Vec<(String, Game)> {
     let text = fs::read(own.join(GAMES)).unwrap_or_default();
     let traces: Vec<Trace> = serde_json::from_slice(&text).unwrap_or_default();
-    let found = traces.into_iter().filter(Trace::runs).map(|trace| Game {
-        name: trace.name.clone(),
-        process: Process::Found(trace),
-        ticket: None,
-        since: Instant::now().checked_sub(TICKET_STAYS).unwrap_or_else(Instant::now),
-        crashed: false,
+    let found = traces.into_iter().filter(Trace::runs).map(|trace| {
+        let game = Game {
+            name: trace.name.clone(),
+            process: Process::Found(trace.clone()),
+            ticket: None,
+            since: Instant::now().checked_sub(TICKET_STAYS).unwrap_or_else(Instant::now),
+            crashed: false,
+        };
+        (trace.server, game)
     });
     found.collect()
 }
@@ -269,7 +278,9 @@ pub fn start(
     sweep(own);
     let key = match &info.public_key {
         Some(pem) => {
-            let path = own.join("server.pem");
+            // By its contents: a game that is starting may still have to read another server's.
+            let hash = crate::files::hex(&Sha256::digest(pem));
+            let path = own.join(format!("server-{}.pem", &hash[..16]));
             fs::write(&path, pem).map_err(failed)?;
             Some(path)
         }
@@ -442,9 +453,14 @@ mod tests {
         if let Process::Found(trace) = &mut gone.process {
             trace.started -= 60;
         }
-        remember(dir.path(), &[Game::running("a"), gone]);
+        let there = Game::running("a");
+        remember(dir.path(), [("s", &there), ("s", &gone)].into_iter());
         let mut found = running(dir.path());
-        assert_eq!(found.iter().map(|game| game.name.as_str()).collect::<Vec<_>>(), ["a"]);
-        assert!(found[0].runs());
+        assert_eq!((found.len(), found[0].0.as_str(), found[0].1.name.as_str()), (1, "s", "a"));
+        assert!(found[0].1.runs());
+        // As a launcher that knew one server wrote it.
+        let text = fs::read_to_string(dir.path().join(GAMES)).unwrap();
+        fs::write(dir.path().join(GAMES), text.replace(r#""server":"s","#, "")).unwrap();
+        assert_eq!(running(dir.path())[0].0, "");
     }
 }

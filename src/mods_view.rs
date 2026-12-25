@@ -379,13 +379,29 @@ pub fn tabs(app: &Launcher) -> Part<'_> {
     let shots = tab("Screenshots", app.shots.open, Message::ShowShots);
     let tabs = row![tab("Play", play, Message::ShowMods(false)), mods].push(news).push(shots);
     let tabs = tabs.push(account_view::heading(app));
+    let servers = app.settings.servers();
+    let several = servers.len() > 1;
+    let switch = several.then(|| {
+        let tabs = servers.into_iter().map(|address| {
+            let name = look::short(app.settings.server_name(&address), 18);
+            let now = app.server.as_ref() == Some(&address);
+            tab(name, now, Message::OpenServer(address))
+        });
+        let label = words("Server", 13.0, look::INK_2);
+        let tabs = row![label, row(tabs).spacing(6)].spacing(10).align_y(Alignment::Center);
+        let line = scrollable(container(tabs).padding([0, 3]));
+        let bar = scrollable::Scrollbar::hidden();
+        let line = line.direction(scrollable::Direction::Horizontal(bar));
+        container(line).align_right(Length::Fill)
+    });
+    let gap = (!several).then(space::horizontal);
     let newer = app.newer.as_ref().map(|version| {
         let said = words(format!("Launcher {version} is out."), 14.0, look::INK);
         row![said, link("Update it now", Message::UpdateLauncher)]
             .spacing(12)
             .align_y(Alignment::Center)
     });
-    container(tabs.push(space::horizontal()).push(newer).spacing(6).align_y(Alignment::Center))
+    container(tabs.push(gap).push(switch).push(newer).spacing(6).align_y(Alignment::Center))
         .padding([6, 28])
         .width(Length::Fill)
         .height(Length::Fixed(TABS))

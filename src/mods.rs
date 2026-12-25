@@ -162,6 +162,8 @@ pub enum Message {
     Get(String),
     GetPack(String, Option<String>),
 
+    /// What was read or done in a game folder, which may not be the one that is shown any more.
+    Of(PathBuf, Box<Message>),
     Mine(Result<Vec<Mine>, String>),
     Profiles(Result<Vec<Profile>, String>),
     Broken(Vec<Broken>, Option<String>),
@@ -261,8 +263,8 @@ impl Mods {
         let folder = self.folder.clone();
         let own = folder.clone();
         Task::batch([
-            work(move || app::Message::Mods(Message::Mine(mine(&folder)))),
-            work(move || app::Message::Mods(Message::Profiles(profiles::read(&own)))),
+            work(move || of(&folder, Message::Mine(mine(&folder)))),
+            work(move || of(&own, Message::Profiles(profiles::read(&own)))),
         ])
     }
 
@@ -412,7 +414,7 @@ impl Mods {
             // Without an answer the mods would stay as being worked on.
             let done = catch_unwind(AssertUnwindSafe(|| job(&folder)));
             let done = done.unwrap_or_else(|_| Err("That stopped halfway.".into()));
-            app::Message::Mods(Message::Changed(key, done))
+            of(&folder, Message::Changed(key, done))
         })
     }
 
@@ -433,6 +435,11 @@ impl Mods {
 
     pub fn update(&mut self, message: Message) -> Task<app::Message> {
         match message {
+            Message::Of(folder, message) => {
+                if folder == self.folder {
+                    return self.update(*message);
+                }
+            }
             Message::Show(page) => {
                 if self.page == page {
                     return Task::none();
@@ -501,7 +508,7 @@ impl Mods {
                 return work(move || {
                     let answer = call("delete_mod", vec![json!(folder), json!(path)]);
                     let undo = told(&answer).map(|()| text(&answer["undo_token"]));
-                    app::Message::Mods(Message::Removed(path, name, undo))
+                    of(&folder, Message::Removed(path, name, undo))
                 });
             }
             Message::Undo => {
@@ -589,8 +596,7 @@ impl Mods {
                     self.category = None;
                 }
                 let (folder, locked) = (self.folder.clone(), self.locked());
-                let newer =
-                    work(move || app::Message::Mods(Message::Newer(newer(&folder, &locked))));
+                let newer = work(move || of(&folder, Message::Newer(newer(&folder, &locked))));
                 self.broken.clear();
                 if self.rules.is_empty() {
                     return newer;
@@ -598,9 +604,10 @@ impl Mods {
                 let rules = Arc::clone(&self.rules);
                 let files = self.mine.iter().flatten().map(|entry| PathBuf::from(&entry.path));
                 let files: Vec<PathBuf> = files.collect();
+                let folder = self.folder.clone();
                 let broken = work(move || {
                     let (broken, trouble) = rules::broken(&rules, &files);
-                    app::Message::Mods(Message::Broken(broken, trouble))
+                    of(&folder, Message::Broken(broken, trouble))
                 });
                 return Task::batch([newer, broken]);
             }
@@ -679,6 +686,10 @@ impl Mods {
         }
         Task::none()
     }
+}
+
+fn of(folder: &Path, message: Message) -> app::Message {
+    app::Message::Mods(Message::Of(folder.to_owned(), Box::new(message)))
 }
 
 /// Takes the mod file `file` out of the game in `folder`; the library keeps it for an undo.
@@ -1197,6 +1208,17 @@ pub mod tests {
         assert_eq!(mods.profile().map(|one| one.name.as_str()), Some("Now"));
         mods.profiles.pop();
         assert_eq!(mods.profile(), None);
+    }
+
+    #[test]
+    fn an_answer_about_another_folder_is_dropped() {
+        let mut mods = Mods::new();
+        mods.folder = "new".into();
+        let read = || Message::Mine(Ok(vec![one("Axe", "Zed", &[])]));
+        let _ = mods.update(Message::Of("old".into(), Box::new(read())));
+        assert!(mods.mine.is_none());
+        let _ = mods.update(Message::Of("new".into(), Box::new(read())));
+        assert_eq!(mods.shown().len(), 1);
     }
 
     #[test]

@@ -180,6 +180,7 @@ fn address(app: &Launcher) -> Part<'_> {
         row![field, plain("Connect", Some(Message::Connect))].spacing(10),
     ]
     .push(trouble(app, Place::Server))
+    .push(app.adding_server.then(|| link("Back", Message::AddServer(false))))
     .spacing(10)
     .into()
 }
@@ -472,9 +473,17 @@ fn settings(app: &Launcher) -> Part<'_> {
     parts = parts.push(discord);
     if let Some(server) = &app.server {
         parts = parts.push(column![caption("Server"), words(server.as_str(), 15.0, look::INK)]);
-        if app.settings.server == app.server {
-            parts = parts.push(plain("Use another server", free.then_some(Message::LeaveServer)));
-        }
+        let switch = app.may_switch();
+        let added = !app.settings.added.is_empty();
+        let add = plain("Add a server", switch.then_some(Message::AddServer(true)));
+        let leave = app.may_leave().then(|| {
+            let label = if added { "Remove this server" } else { "Use another server" };
+            let press = (free && switch).then_some(Message::LeaveServer);
+            plain_as("leave".into(), label, press)
+        });
+        parts = parts.push(row![add].push(leave).spacing(10));
+        let told = "Removing a server signs out its accounts and leaves its game in its folder.";
+        parts = parts.push((added && app.may_leave()).then(|| caption(told)));
     }
     let said = if app.copied {
         "The details are copied. Paste them where you ask for help."
