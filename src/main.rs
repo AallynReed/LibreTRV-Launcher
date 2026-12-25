@@ -30,7 +30,7 @@ mod uninstall;
 mod update;
 mod view;
 
-pub const VERSION: &str = "2026.12.11a";
+pub const VERSION: &str = "2026.12.12a";
 
 fn main() -> iced::Result {
     log_panics();

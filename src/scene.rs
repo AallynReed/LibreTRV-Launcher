@@ -123,7 +123,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Scene {
                 // Over a picture the land is lit as the picture is.
                 let dim = match (self.light, self.hills) {
                     (true, _) => 0.0,
-                    (false, true) => 0.45,
+                    (false, true) => 0.25,
                     (false, false) => 0.12,
                 };
                 let night = |colour| mix(colour, Color::BLACK, dim);
