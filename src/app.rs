@@ -30,7 +30,9 @@ use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings, Shade, TextSize};
 use crate::shots::{self, Shots};
 use crate::texts::{self, Language};
-use crate::{VERSION, apart, home, kept, keys, link, look, moving, one, pc, share, update, view};
+use crate::{
+    VERSION, apart, bug, home, kept, keys, link, look, moving, one, pc, share, update, view,
+};
 
 /// A sign-in is good for 12 hours on the server; the launcher asks again a little before.
 const SIGN_IN_LASTS: Duration = Duration::from_secs(11 * 3600);
@@ -152,6 +154,7 @@ pub enum Message {
     Parted(String, Result<(), String>),
     Mods(mods::Message),
     Link(link::Message),
+    Bug(bug::Message),
     Home(home::Message),
     CloseSettings,
     ChooseFolder,
@@ -323,6 +326,7 @@ pub struct Launcher {
     pub moving: Option<Move>,
     /// What a web page wants, over everything else.
     pub link: Option<link::Page>,
+    pub bug: bug::Page,
     pub mods_open: bool,
     pub home: home::Home,
     pub shots: Shots,
@@ -428,6 +432,7 @@ impl Launcher {
             copied: false,
             moving: None,
             link: None,
+            bug: bug::Page::default(),
             mods_open: false,
             home: home::Home::default(),
             shots: Shots::default(),
@@ -508,7 +513,11 @@ impl Launcher {
     /// Whether what falls over the banner moves: not while a game runs, when another window is in
     /// front, or when Windows asks for less motion.
     pub fn moves(&self) -> bool {
-        !self.still && !self.unfocused && self.games.is_empty() && !self.settings_open
+        !self.still
+            && !self.unfocused
+            && self.games.is_empty()
+            && !self.settings_open
+            && !self.bug.open
     }
 
     /// The window's place now, to write down when it closes.
@@ -1437,6 +1446,18 @@ impl Launcher {
 
     /// What a help request needs to know, without login names.
     fn details(&self) -> String {
+        let mut text = self.about();
+        let errors = self.log.errors();
+        text.push_str(if errors.is_empty() { "No errors.\n" } else { "Last errors:\n" });
+        for error in errors {
+            text.push_str(&error);
+            text.push('\n');
+        }
+        log::clean(&text, &self.login_names())
+    }
+
+    /// The launcher, the game and this PC, as a help request has them.
+    fn about(&self) -> String {
         let game = self.folder();
         let list = std::fs::read_dir(game.join("mods")).into_iter().flatten().flatten();
         let mods: Vec<PathBuf> =
@@ -1456,20 +1477,77 @@ impl Launcher {
         let windows = sysinfo::System::long_os_version().unwrap_or_else(|_| "unknown".into());
         let kernel = sysinfo::System::kernel_version().unwrap_or_default();
         let build = self.info.as_ref().map_or("unknown", |info| info.build.as_str());
-        let mut text = format!(
+        format!(
             "LibreTRV Launcher {VERSION}\nWindows: {windows} ({kernel})\nLanguage: {}\nGame build: {build}, {state}\n\
              Folder: {}\nMods: {} on, {off} off, {own} accounts with mods of their own\n",
             texts::language().name(),
             game.display(),
             mods.len() - off,
-        );
-        let errors = self.log.errors();
-        text.push_str(if errors.is_empty() { "No errors.\n" } else { "Last errors:\n" });
-        for error in errors {
-            text.push_str(&error);
-            text.push('\n');
+        )
+    }
+
+    fn report_bug(&mut self, message: bug::Message) -> Task<Message> {
+        use bug::Message::{Close, Look, Open, Send, Stand, Went, WithDetails, Write};
+        match message {
+            Open => {
+                let (Some(info), Some(server)) = (self.info.clone(), &self.server) else {
+                    return Task::none();
+                };
+                let mut names = self.login_names();
+                names.extend(self.settings.accounts.iter().filter_map(|one| one.shown.as_deref()));
+                let log = self.log.last(bug::DETAILS_MAX);
+                let details = bug::details(&self.about(), &log, &names);
+                self.bug.show(&details, self.settings.bugs(server));
+                self.close_settings();
+                let keys = self.bug.keys();
+                if keys.is_empty() || cfg!(test) {
+                    return bug::focus();
+                }
+                let agent = self.agent.clone();
+                let asked = work(move || {
+                    let told = bug::ask(&agent, &info, &keys);
+                    Message::Bug(Stand(keys, told))
+                });
+                return Task::batch([bug::focus(), asked]);
+            }
+            Close => self.bug.open = false,
+            Write(action) => self.bug.write(action),
+            Look(action) => self.bug.look(action),
+            WithDetails(with) => self.bug.set_with_details(with),
+            Send => {
+                let (Some(info), Some(server)) = (self.info.clone(), self.server.clone()) else {
+                    return Task::none();
+                };
+                let Some(report) = self.bug.report() else { return Task::none() };
+                self.bug.begin();
+                if cfg!(test) {
+                    return Task::none();
+                }
+                let agent = self.agent.clone();
+                return work(move || {
+                    let key = bug::send(&agent, &info, &report);
+                    Message::Bug(Went(server, report.title(), key))
+                });
+            }
+            Went(server, said, Ok(key)) => {
+                let at = chrono::Local::now().format("%Y-%m-%d").to_string();
+                let sent = settings::Sent { server, key, at, said };
+                let here = self.server.as_ref() == Some(&sent.server);
+                self.settings.add_bug(sent.clone(), bug::KEPT);
+                self.save();
+                self.bug.done(here.then_some(sent));
+                self.say("A bug report was sent.");
+            }
+            Went(_, _, Err(why)) => self.bug.failed(why),
+            Stand(keys, told) => {
+                let gone = self.bug.stand(&keys, told);
+                if !gone.is_empty() {
+                    self.settings.bugs.retain(|sent| !gone.contains(&sent.key));
+                    self.save();
+                }
+            }
         }
-        log::clean(&text, &self.login_names())
+        Task::none()
     }
 
     fn act(&mut self, message: Message) -> Task<Message> {
@@ -1700,6 +1778,7 @@ impl Launcher {
                 return keys::let_go();
             }
             Message::Link(message) => return self.answer_link(message),
+            Message::Bug(message) => return self.report_bug(message),
             Message::CloseSettings => self.close_settings(),
             Message::CopyDetails => {
                 self.copied = true;
@@ -2261,10 +2340,11 @@ impl Launcher {
         };
         match key {
             Named::Tab => {
-                return keys::step(modifiers.shift(), self.settings_open || self.link.is_some());
+                let over = self.settings_open || self.link.is_some() || self.bug.open;
+                return keys::step(modifiers.shift(), over);
             }
             Named::ArrowDown | Named::ArrowUp | Named::PageDown | Named::PageUp
-                if self.at_home() && self.link.is_none() =>
+                if self.at_home() && self.link.is_none() && !self.bug.open =>
             {
                 let by = match key {
                     Named::ArrowDown => 60.0,
@@ -2276,7 +2356,8 @@ impl Launcher {
             }
             Named::Escape if self.link.is_some() => self.link = None,
             // Whatever the window asks over the rest, Enter is no answer to it and starts no game.
-            Named::Enter if self.link.is_some() => {}
+            Named::Enter if self.link.is_some() || self.bug.open => {}
+            Named::Escape if self.bug.open => self.bug.open = false,
             Named::Escape if self.account.open && !self.settings_open => {
                 return self.account_page(account::Message::Fold);
             }
@@ -2712,6 +2793,75 @@ pub mod tests {
         assert!(launcher.copied);
         press(&mut launcher, "Close", "details-copied");
         assert!(!launcher.copied && !launcher.settings_open);
+    }
+
+    #[test]
+    fn a_problem_is_reported_by_a_press_alone() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        signed_in(&mut launcher, "anna");
+        let _ = launcher.update(Message::Mods(mods::Message::Mine(Err("No, anna.".into()))));
+        launcher.settings_open = true;
+        let sees = |launcher: &Launcher, words: &str| {
+            let mut window: Simulator<Message> = Simulator::new(view::view(launcher));
+            window.find(words).is_ok()
+        };
+        assert!(!sees(&launcher, "Report a problem"), "an older server takes none");
+        launcher.info.as_mut().unwrap().bug_reports = true;
+        press(&mut launcher, "Report a problem", "bug-settings");
+        assert!(launcher.bug.open && !launcher.settings_open);
+        assert_eq!(press(&mut launcher, "Send", "bug-empty"), 0, "nothing is written");
+        let _ = launcher.update(Message::Bug(bug::tests::written("It stops.")));
+        let enter = keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Enter),
+            modified_key: Key::Named(Named::Enter),
+            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Enter),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        };
+        let _ = launcher.update(Message::Key(enter));
+        assert!(!launcher.bug.sending && launcher.games.is_empty(), "Enter sends nothing");
+        let report = serde_json::to_value(launcher.bug.report().unwrap()).unwrap();
+        let details = report["details"].as_str().unwrap();
+        assert!(details.contains("error: No, (account)."), "{details}");
+        assert!(!details.contains("anna"), "{details}");
+
+        press(&mut launcher, "Send", "bug-written");
+        assert!(launcher.bug.sending);
+        let server = launcher.server.clone().unwrap();
+        // Its key is kept though the page was closed meanwhile.
+        let _ = launcher.update(Message::Bug(bug::Message::Close));
+        let went = |server: &str, key: &str| {
+            bug::Message::Went(server.into(), "It stops.".into(), Ok(key.into()))
+        };
+        let _ = launcher.update(Message::Bug(went(&server, "k1")));
+        let _ = launcher.update(Message::Bug(went("https://other.invalid", "k2")));
+        assert_eq!(launcher.bug.keys(), ["k1"]);
+        let _ = launcher.update(Message::Bug(bug::Message::Open));
+        let keys = launcher.bug.keys();
+        assert_eq!(keys, ["k1"]);
+        let stand = |state, answer: Option<&str>| {
+            Ok(vec![bug::Stand { state, answer: answer.map(str::to_owned) }])
+        };
+        let told = stand(bug::State::Fixed, Some("Update the launcher."));
+        let _ = launcher.update(Message::Bug(bug::Message::Stand(keys.clone(), told)));
+        assert!(sees(&launcher, "Fixed") && sees(&launcher, "Answer: Update the launcher."));
+        let _ = launcher.update(Message::Bug(bug::tests::written("Again.\nAnd again.")));
+        look_at(&mut launcher, "bug-top", "");
+        press(&mut launcher, "", "bug-stands");
+        let size = Size::new(1000.0, 640.0);
+        let mut window = keys::tests::Window::new(view::view(&launcher), size);
+        // The text, the tick, the details, Send and Close.
+        assert_eq!(window.stops(true), 5);
+        drop(window);
+
+        let told = stand(bug::State::Gone, None);
+        let _ = launcher.update(Message::Bug(bug::Message::Stand(keys, told)));
+        assert!(sees(&launcher, "No longer kept"));
+        let kept = Settings::load(own.path()).bugs;
+        assert_eq!(kept.iter().map(|sent| sent.key.as_str()).collect::<Vec<_>>(), ["k2"]);
     }
 
     #[test]

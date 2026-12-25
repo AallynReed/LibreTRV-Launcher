@@ -3,7 +3,9 @@
 use iced::border::Radius;
 use iced::font::Weight;
 use iced::theme::palette::{Extended, Pair};
-use iced::widget::{button, checkbox, container, progress_bar, scrollable, text, text_input};
+use iced::widget::{
+    button, checkbox, container, progress_bar, scrollable, text, text_editor, text_input,
+};
 use iced::{Background, Border, Color, Font, Shadow, Theme, theme::Palette};
 
 use crate::texts;
@@ -280,6 +282,18 @@ pub fn field(theme: &Theme, status: text_input::Status) -> text_input::Style {
         value: c.ink,
         selection: Color { a: 0.4, ..c.link },
     }
+}
+
+pub fn editor(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let status = match status {
+        text_editor::Status::Focused { is_hovered } => text_input::Status::Focused { is_hovered },
+        text_editor::Status::Hovered => text_input::Status::Hovered,
+        text_editor::Status::Active => text_input::Status::Active,
+        text_editor::Status::Disabled => text_input::Status::Disabled,
+    };
+    let text_input::Style { background, border, placeholder, value, selection, .. } =
+        field(theme, status);
+    text_editor::Style { background, border, placeholder, value, selection }
 }
 
 pub fn check(theme: &Theme, status: checkbox::Status) -> checkbox::Style {

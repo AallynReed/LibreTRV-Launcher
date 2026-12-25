@@ -19,7 +19,7 @@ use crate::scene::scene;
 use crate::seasons::{self, Pick};
 use crate::settings::{Shade, TextSize};
 use crate::texts;
-use crate::{VERSION, account_view, home, link as asked_link, shots};
+use crate::{VERSION, account_view, bug, home, link as asked_link, shots};
 
 pub type Part<'a> = Element<'a, Message>;
 
@@ -29,6 +29,7 @@ const BELOW: f32 = 276.0;
 pub fn view(app: &Launcher) -> Part<'_> {
     match &app.link {
         Some(asked) => stack![page(app), asked_link::view(asked, app.mods.doing.is_empty())].into(),
+        None if app.bug.open => stack![page(app), bug::view(&app.bug)].into(),
         None => page(app),
     }
 }
@@ -587,10 +588,15 @@ fn settings(app: &Launcher) -> Part<'_> {
     } else {
         t!("view.version_folder_and_last_errors_without")
     };
-    let foot = row![
-        plain(t!("view.copy_details"), Some(Message::CopyDetails)),
-        caption(said).width(Length::Fill),
-        plain(t!("view.close"), Some(Message::CloseSettings)),
+    let takes = app.info.as_ref().is_some_and(|info| info.bug_reports);
+    let report = Some(Message::Bug(bug::Message::Open));
+    let foot = column![
+        caption(said),
+        row![plain(t!("view.copy_details"), Some(Message::CopyDetails))]
+            .push(takes.then(|| plain(t!("view.report_a_problem"), report)))
+            .push(space::horizontal())
+            .push(plain(t!("view.close"), Some(Message::CloseSettings)))
+            .spacing(10),
     ];
     // Room for the ring around the first and the last of them.
     let parts = parts.spacing(14).padding(iced::Padding::from([5, 5]).right(18));
@@ -602,14 +608,14 @@ fn settings(app: &Launcher) -> Part<'_> {
         ]
         .align_y(Alignment::Center),
         scrollable(parts).style(look::scroll).width(Length::Fill).height(Length::Fill),
-        foot.spacing(14).align_y(Alignment::Center),
+        foot.spacing(8),
     ];
     let card = container(card.spacing(12))
         .id(keys::OVER)
         .padding(24)
         .width(Length::Fixed(620.0))
         .height(Length::Fill)
-        .max_height(700)
+        .max_height(730)
         .style(look::dialog);
     let dim = |_: &iced::Theme| look::painted(Color { a: 0.65, ..Color::BLACK });
     let behind = center(opaque(card)).padding(24).style(dim);

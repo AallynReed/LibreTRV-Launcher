@@ -48,6 +48,8 @@ pub struct Settings {
     pub discord: bool,
     /// Whether the next build is downloaded ahead (`crate::ahead`).
     pub ahead: bool,
+    /// The bug reports sent, the newest first (`crate::bug`).
+    pub bugs: Vec<Sent>,
     /// The file was there and neither it nor the copy before it could be read.
     #[serde(skip)]
     pub damaged: bool,
@@ -72,6 +74,18 @@ impl Added {
     fn game_folder(&self, own: &Path) -> PathBuf {
         self.folder.clone().unwrap_or_else(|| self.default_folder(own))
     }
+}
+
+/// A bug report that was sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sent {
+    pub server: String,
+    /// With which the server says how it stands.
+    pub key: String,
+    /// The day it was sent.
+    pub at: String,
+    /// Its first words.
+    pub said: String,
 }
 
 /// Whether the window is dark or light.
@@ -155,6 +169,7 @@ impl Default for Settings {
             keep: true,
             discord: false,
             ahead: true,
+            bugs: Vec::new(),
             damaged: false,
         }
     }
@@ -242,7 +257,24 @@ impl Settings {
         self.current = Some(address.to_owned());
     }
 
+    /// The bug reports sent to `server`.
+    pub fn bugs(&self, server: &str) -> Vec<Sent> {
+        self.bugs.iter().filter(|sent| sent.server == server).cloned().collect()
+    }
+
+    /// Keeps `sent` in mind and lets go of the server's oldest past `most`.
+    pub fn add_bug(&mut self, sent: Sent, most: usize) {
+        let server = sent.server.clone();
+        self.bugs.insert(0, sent);
+        let mut kept = 0;
+        self.bugs.retain(|sent| {
+            kept += usize::from(sent.server == server);
+            sent.server != server || kept <= most
+        });
+    }
+
     pub fn drop_server(&mut self, address: &str) {
+        self.bugs.retain(|sent| sent.server != address);
         self.added.retain(|one| one.address != address);
         self.names.remove(address);
         self.current.take_if(|current| current == address);

@@ -47,6 +47,9 @@ pub struct ServerInfo {
     /// Whether the server has its account page for the launcher too.
     #[serde(default)]
     pub account: bool,
+    /// Whether the server takes bug reports (`crate::bug`).
+    #[serde(default)]
+    pub bug_reports: bool,
     /// The season or event that the launcher dresses for, one of [`crate::seasons::ALL`]. Without
     /// it the calendar says.
     #[serde(default)]
@@ -207,6 +210,7 @@ mod tests {
             sign_up: None,
             api: None,
             account: false,
+            bug_reports: false,
             theme: None,
             discord_app: None,
             next_build: None,

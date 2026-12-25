@@ -375,6 +375,7 @@ mod tests {
             sign_up: None,
             api: None,
             account: false,
+            bug_reports: false,
             theme: None,
             discord_app: None,
             next_build: None,
