@@ -347,25 +347,11 @@ fn shrunk(bytes: &[u8], wide: u32, high: u32) -> Option<iced::widget::image::Han
     Some(iced::widget::image::Handle::from_rgba(width, height, pixels.into_raw()))
 }
 
-/// The window's icon: a lamp on a green board, as `assets/icon.ico` has it.
+/// The window's icon, as `assets/icon.ico` has it.
 pub fn icon() -> Option<iced::window::Icon> {
-    const SIDE: u32 = 64;
-    let mut rgba = Vec::with_capacity((SIDE * SIDE * 4) as usize);
-    for y in 0..SIDE {
-        for x in 0..SIDE {
-            let corner = x.min(SIDE - 1 - x) + y.min(SIDE - 1 - y) < 6;
-            let block = (18..46).contains(&x) && (18..46).contains(&y);
-            let shade = block && (x >= 38 || y >= 38);
-            let colour = match () {
-                () if corner => Color::TRANSPARENT,
-                () if shade => hex(0xc98d1e),
-                () if block => DARK.lamp,
-                () => DARK.board_hover,
-            };
-            rgba.extend(colour.into_rgba8());
-        }
-    }
-    iced::window::icon::from_rgba(rgba, SIDE, SIDE).ok()
+    let picture = image::load_from_memory(include_bytes!("../assets/icon.png")).ok()?.to_rgba8();
+    let (width, height) = picture.dimensions();
+    iced::window::icon::from_rgba(picture.into_raw(), width, height).ok()
 }
 
 /// `bytes` as a player reads a download's size.
