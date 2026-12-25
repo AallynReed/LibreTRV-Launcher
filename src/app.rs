@@ -492,11 +492,16 @@ impl Launcher {
         let play = std::mem::take(&mut self.then_play);
         let signed = match answer {
             Ok(signed) => *signed,
-            Err(Refused::Failed(why)) => return self.fail(Place::SignIn, why),
-            Err(Refused::Told(why)) => {
-                self.session = None;
-                self.forget();
-                return self.fail(Place::SignIn, why);
+            Err(refused) => {
+                let why = match refused {
+                    Refused::Failed(why) => why,
+                    Refused::Told(why) => {
+                        self.session = None;
+                        self.forget();
+                        why
+                    }
+                };
+                return self.fail(Place::SignIn, why).chain(operation::focus("password"));
             }
         };
         self.password.zeroize();
