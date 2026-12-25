@@ -84,9 +84,8 @@ fn taken(name: &str) -> Option<String> {
 fn list(folder: &Path) -> Result<Vec<Shot>, String> {
     let inside = match fs::read_dir(folder) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        inside => {
-            inside.map_err(|error| format!("{} could not be read: {error}.", folder.display()))?
-        }
+        inside => inside
+            .map_err(|error| t!("shots.could_not_be_read", folder = folder.display(), error))?,
     };
     let shots = inside.flatten().filter_map(|entry| {
         let taken = taken(entry.file_name().to_str()?)?;
@@ -139,7 +138,7 @@ fn with(path: &Path, script: &str) -> Result<String, String> {
 /// Hands `arguments` to Windows' Explorer.
 fn explorer(arguments: &[&OsStr]) -> Result<(), String> {
     let started = Command::new("explorer.exe").args(arguments).spawn();
-    started.map(drop).map_err(|error| format!("Explorer did not start: {error}."))
+    started.map(drop).map_err(|error| t!("shots.explorer_did_not_start", error))
 }
 
 impl Shots {
@@ -151,7 +150,7 @@ impl Shots {
             self.folder = folder();
         }
         let Some(folder) = self.folder.clone() else {
-            self.trouble = Some("Windows does not say where your documents are.".into());
+            self.trouble = Some(t!("shots.windows_does_not_say_where_your").into());
             return Task::none();
         };
         work(move || send(Message::Listed(list(&folder))))
@@ -201,9 +200,11 @@ impl Shots {
                 let copy = move || with(&path, &format!("{DATA}{COPY}")).map(drop);
                 return work(move || send(Message::Copied(copy())));
             }
-            Message::Copied(Ok(())) => self.said = Some("The screenshot is copied.".into()),
+            Message::Copied(Ok(())) => {
+                self.said = Some(t!("shots.the_screenshot_is_copied").into())
+            }
             Message::Copied(Err(why)) => {
-                self.trouble = Some(format!("The screenshot could not be copied: {why}"));
+                self.trouble = Some(t!("shots.the_screenshot_could_not_be_copied", why));
             }
             Message::Delete(path) => {
                 return work(move || {
@@ -212,13 +213,13 @@ impl Shots {
                 });
             }
             Message::Deleted(path, Err(why)) => {
-                self.trouble = Some(format!("{} could not be deleted: {why}", path.display()));
+                self.trouble = Some(t!("shots.could_not_be_deleted", path = path.display(), why));
             }
             // It is still there when the player says no to Windows.
             Message::Deleted(path, Ok(())) if path.exists() => {}
             Message::Deleted(path, Ok(())) => {
                 self.all.retain(|shot| shot.path != path);
-                self.said = Some("The screenshot is deleted.".into());
+                self.said = Some(t!("shots.the_screenshot_is_deleted").into());
                 self.shown = self.shown.saturating_sub(PAGE);
                 return self.more();
             }
@@ -232,12 +233,12 @@ pub fn view(app: &Launcher) -> Part<'_> {
     let trouble = shots.trouble.as_ref().map(|why| words(why.as_str(), 14.0, look::BAD));
     let said = shots.said.as_ref().map(|said| words(said.as_str(), 14.0, look::INK));
     let body: Part = if shots.all.is_empty() {
-        let none = "The screenshots that you take in the game show up here.";
+        let none = t!("shots.the_screenshots_that_you_take_in");
         center(words(none, 16.0, look::INK_2)).into()
     } else {
         let cards = Row::with_children(shots.all.iter().take(shots.shown).map(card));
         let more = shots.shown < shots.all.len();
-        let more = more.then(|| link("Show more", send(Message::More)));
+        let more = more.then(|| link(t!("shots.show_more"), send(Message::More)));
         // Room for the ring around the outer ones.
         let room = iced::Padding::from(5).right(16);
         let all = column![cards.spacing(14).wrap().vertical_spacing(14)].push(more).spacing(10);
@@ -253,8 +254,10 @@ fn card(shot: &Shot) -> Part<'_> {
         Small::Here(small) => {
             image(small.clone()).content_fit(ContentFit::Contain).width(width).height(height).into()
         }
-        Small::Waits => center(words("Loading", 14.0, look::INK_2)).into(),
-        Small::Broken => center(words("This file cannot be read.", 14.0, look::INK_2)).into(),
+        Small::Waits => center(words(t!("shots.loading"), 14.0, look::INK_2)).into(),
+        Small::Broken => {
+            center(words(t!("shots.this_file_cannot_be_read"), 14.0, look::INK_2)).into()
+        }
     };
     let open = button(small)
         .padding(0)
@@ -265,9 +268,9 @@ fn card(shot: &Shot) -> Part<'_> {
     let act =
         |label, message: fn(PathBuf) -> Message| link(label, send(message(shot.path.clone())));
     let acts = row![
-        act("Copy", Message::Copy),
-        act("Show in folder", Message::Folder),
-        act("Delete", Message::Delete),
+        act(t!("shots.copy"), Message::Copy),
+        act(t!("shots.show_in_folder"), Message::Folder),
+        act(t!("shots.delete"), Message::Delete),
     ];
     let under = column![
         words(shot.taken.as_str(), 14.0, look::INK),

@@ -141,7 +141,7 @@ fn unpack(
     found: &mut Inside,
 ) -> Result<(), String> {
     let mut take = |path: &str, data: &[u8], left: &mut Left| {
-        let over = || "it has too much inside".to_owned();
+        let over = || t!("rules.it_has_too_much_inside").to_owned();
         left.files = left.files.checked_sub(1).ok_or_else(over)?;
         left.bytes = left.bytes.checked_sub(data.len() as u64).ok_or_else(over)?;
         let (path, hash) = (plain(path), files::hex(&Sha256::digest(data)));
@@ -154,14 +154,14 @@ fn unpack(
         }
         match depth.checked_sub(1) {
             Some(depth) => unpack(&path, data, depth, left, found),
-            None => Err("it has mods too deep inside".into()),
+            None => Err(t!("rules.it_has_mods_too_deep_inside").into()),
         }
     };
     if name.to_lowercase().ends_with(".zip") {
         let wrong = |error: zip::result::ZipError| error.to_string();
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(wrong)?;
         if zip.len() > left.files {
-            return Err("it has too much inside".into());
+            return Err(t!("rules.it_has_too_much_inside").into());
         }
         for at in 0..zip.len() {
             let file = zip.by_index(at).map_err(wrong)?;
@@ -178,11 +178,11 @@ fn unpack(
     }
     let mut header = HeaderReader::new(bytes).map_err(|error| error.to_string())?;
     let start = usize::try_from(header.header_size).ok().and_then(|size| bytes.get(size..));
-    let body = body(start.ok_or("it is cut short")?)?;
+    let body = body(start.ok_or(t!("rules.it_is_cut_short"))?)?;
     while let Some(entry) = header.next_entry() {
         let entry = entry.map_err(|error| error.to_string())?;
         let end = entry.offset as usize + entry.size as usize;
-        let data = body.get(entry.offset as usize..end).ok_or("it is cut short")?;
+        let data = body.get(entry.offset as usize..end).ok_or(t!("rules.it_is_cut_short"))?;
         take(&entry.path, data, left)?;
     }
     Ok(())
@@ -195,7 +195,7 @@ fn body(packed: &[u8]) -> Result<Vec<u8>, String> {
     // A mod's stream has no end mark, so the last read is an error with everything there.
     let read = flate2::read::ZlibDecoder::new(packed).take(FILE_MAX + 1).read_to_end(&mut body);
     if body.len() as u64 > FILE_MAX {
-        return Err("it has too much inside".into());
+        return Err(t!("rules.it_has_too_much_inside").into());
     }
     let cut = |error: &std::io::Error| error.kind() == std::io::ErrorKind::UnexpectedEof;
     Ok(match read {
@@ -220,7 +220,7 @@ fn known(file: &Path) -> Arc<Result<Inside, String>> {
     }
     let read = || {
         if size > FILE_MAX {
-            return Err("it is too large".into());
+            return Err(t!("rules.it_is_too_large").into());
         }
         let bytes = fs::read(file).map_err(|error| error.to_string())?;
         let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -239,7 +239,7 @@ fn of_hub(hub: &str, rules: &[Rule]) -> (HashMap<String, HashSet<String>>, Optio
     let ids: HashSet<&String> = rules.iter().filter_map(|rule| rule.id.as_ref()).collect();
     let mut all = HashMap::new();
     let mut trouble = (ids.len() > HUB_MOST)
-        .then(|| format!("The server names more than {HUB_MOST} mods of the Mods hub."));
+        .then(|| t!("rules.the_server_names_more_than_mods", hub_most = HUB_MOST));
     for id in ids.into_iter().take(HUB_MOST) {
         let slot = format!("{hub} {id}");
         let kept = files::lock(&KEPT).get(&slot).cloned();
@@ -293,7 +293,7 @@ fn broken_at(hub: &str, rules: &[Rule], all: &[PathBuf]) -> (Vec<Broken>, Option
                 Some(broken(rule.name.clone(), rule.why.clone()))
             }
             Err(why) => {
-                let why = format!("it cannot be checked: {}", why.trim_end_matches('.'));
+                let why = t!("rules.it_cannot_be_checked", why = why.trim_end_matches('.'));
                 Some(broken(name.into_owned(), why))
             }
         }
@@ -317,13 +317,13 @@ fn loaded(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
 
 /// Turns off the mods of the game in `folder` that break a rule, and returns them.
 pub fn enforce(rules: &[Rule], folder: &Path) -> Result<(Vec<Broken>, Option<String>), String> {
-    let unread = |error| format!("The mods could not be checked: {error}.");
+    let unread = |error| t!("rules.the_mods_could_not_be_checked", error);
     let own = loaded(folder).map_err(unread)?;
     let (mut all, trouble) = broken(rules, &own);
     for one in &all {
         turn_off(&one.file).map_err(|error| {
             let name = &one.name;
-            format!("{name} is not allowed on this server and could not be turned off: {error}. Close the game first.")
+            t!("rules.could_not_be_turned_off", name, error)
         })?;
     }
     let steam = mods::mine(folder)?.into_iter().filter(|one| one.workshop && one.on);
@@ -351,17 +351,15 @@ pub fn told(server: &str, all: &[Broken]) -> String {
             why => format!(" ({why})"),
         };
         let name = &one.name;
-        return format!("{server} does not allow {name}{why}, so it is off now. Press Play again.");
+        return t!("rules.does_not_allow_so_it_is", server, name, why);
     }
     let mut names: Vec<String> =
         all.iter().take(SHOWN).map(|one| look::short(&one.name, 30)).collect();
     if all.len() > SHOWN {
-        names.push(format!("{} more", all.len() - SHOWN));
+        names.push(t!("rules.and_more", count = all.len() - SHOWN));
     }
     let names = names.join(", ");
-    format!(
-        "{server} does not allow {names}, so they are off now. The Mods tab says why. Press Play again."
-    )
+    t!("rules.does_not_allow_so_they_are", server, names)
 }
 
 #[cfg(test)]

@@ -440,7 +440,7 @@ fn read_answer(status: u16, text: &str) -> Result<Box<Answer>, String> {
         _ if status == 404 => {
             Ok(Box::new(Answer { outcome: "absent".into(), ..Answer::default() }))
         }
-        _ => Err("The server's answer cannot be used. Try again later.".into()),
+        _ => Err(t!("account.the_servers_answer_cannot_be_used").into()),
     }
 }
 
@@ -459,7 +459,7 @@ fn download(agent: &Agent, info: &ServerInfo, session: &str, file: &Path) -> Res
     }
     let data = body.read_to_vec().map_err(|error| Refusal::Failed(server::unreachable(&error)))?;
     save(file, &data)
-        .map_err(|error| Refusal::Failed(format!("The file could not be saved: {error}.")))
+        .map_err(|error| Refusal::Failed(t!("account.the_file_could_not_be_saved", error)))
 }
 
 fn save(file: &Path, data: &[u8]) -> std::io::Result<()> {
@@ -802,7 +802,7 @@ impl Page {
                 let answer = match saved {
                     Ok(file) => {
                         self.working = None;
-                        self.said = file.map(|file| format!("Saved as {}.", file.display()));
+                        self.said = file.map(|file| t!("account.saved_as", file = file.display()));
                         return Task::none();
                     }
                     Err(Refusal::Answered(answer)) => Ok(answer),
@@ -859,8 +859,7 @@ impl Page {
             Err(why) => {
                 self.wipe_secrets();
                 let changes = !matches!(act, Act::Open | Act::Show | Act::Data);
-                let unsure =
-                    "It may have been done all the same; close the page and open it again to see.";
+                let unsure = t!("account.it_may_have_been_done_all");
                 let why = if changes { format!("{why} {unsure}") } else { why };
                 self.wrong = Some((Spot::Under(act), why));
                 return Task::none();
@@ -919,7 +918,7 @@ impl Page {
     }
 
     fn refused(&mut self, act: Act, answer: Answer) -> Task<app::Message> {
-        let failed = "The server could not do that. Try again later.";
+        let failed = t!("account.the_server_could_not_do_that");
         let why = answer.why.unwrap_or_else(|| failed.to_owned());
         match answer.outcome.as_str() {
             "absent" => {

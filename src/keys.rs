@@ -343,6 +343,8 @@ pub mod tests {
     use iced_test::runtime::user_interface::{Cache, State, UserInterface};
 
     use super::*;
+    use crate::settings::Shade;
+    use crate::texts;
 
     /// A window without a screen that takes keys.
     pub struct Window<'a, Message> {
@@ -464,6 +466,24 @@ pub mod tests {
             let file = std::path::Path::new(&folder).join(format!("{name}.png"));
             image::save_buffer(file, &picture, width, height, image::ColorType::Rgba8).unwrap();
         }
+    }
+
+    /// Calls `draw` for each window worth looking at: the smallest one and one with the largest
+    /// text, dark and light in English, and the tightest one in every other language.
+    pub fn each_look(mut draw: impl FnMut(Shade, Size, &str)) {
+        let (least, large) = (Size::new(820.0, 580.0), Size::new(820.0, 512.0));
+        for (shade, word) in [(Shade::Dark, "dark"), (Shade::Light, "light")] {
+            draw(shade, least, &format!("{word}-least"));
+            draw(shade, large, &format!("{word}-large-text"));
+        }
+        if std::env::var_os("TRV_PICTURES").is_none() {
+            return;
+        }
+        for language in texts::ALL.into_iter().filter(|one| *one != texts::Language::English) {
+            texts::speak(language);
+            draw(Shade::Dark, large, serde_json::to_value(language).unwrap().as_str().unwrap());
+        }
+        texts::speak(texts::Language::English);
     }
 
     fn press<'a>(number: usize, on: bool) -> Element<'a, usize> {

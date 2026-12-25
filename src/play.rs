@@ -123,12 +123,12 @@ fn read_answer(status: u16, text: &str) -> Result<SignedIn, Refused> {
             Ok(Answer { name, shown, ticket, token }) if whole(&ticket) => {
                 Ok(SignedIn { name, shown, ticket: Ticket(ticket), token })
             }
-            _ => Err(Refused::Failed("The server's answer cannot be used.".into())),
+            _ => Err(Refused::Failed(t!("play.the_servers_answer_cannot_be_used").into())),
         },
         400 | 401 | 403 if told => Err(Refused::Told(text.trim().to_owned())),
-        401 | 403 => Err(Refused::Told("The server refused the sign-in.".into())),
+        401 | 403 => Err(Refused::Told(t!("play.the_server_refused_the_sign_in").into())),
         429 if told => Err(Refused::Failed(text.trim().to_owned())),
-        _ => Err(Refused::Failed("The server could not sign you in. Try again later.".into())),
+        _ => Err(Refused::Failed(t!("play.the_server_could_not_sign_you").into())),
     }
 }
 
@@ -271,9 +271,9 @@ pub fn start(
 ) -> Result<Game, String> {
     let exe = folder.join(EXE);
     if !exe.is_file() {
-        return Err(format!("{EXE} is missing in {}.", folder.display()));
+        return Err(t!("play.is_missing_in", exe = EXE, folder = folder.display()));
     }
-    let failed = |error: std::io::Error| format!("The game could not be started: {error}.");
+    let failed = |error: std::io::Error| t!("play.the_game_could_not_be_started", error);
     fs::create_dir_all(own).map_err(failed)?;
     sweep(own);
     let key = match &info.public_key {

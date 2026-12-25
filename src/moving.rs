@@ -25,7 +25,7 @@ fn is_half(folder: &Path) -> bool {
 pub fn may_move(from: &Path, to: &Path) -> Result<(), String> {
     settings::may_hold_game(to)?;
     if files::would_be_made(to).is_none() && !is_half(to) {
-        return Err("To move the game, choose an empty folder.".into());
+        return Err(t!("moving.to_move_the_game_choose_an").into());
     }
     let lower = |path: &Path| {
         let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
@@ -33,14 +33,12 @@ pub fn may_move(from: &Path, to: &Path) -> Result<(), String> {
     };
     let (a, b) = (lower(from), lower(to));
     if a.starts_with(&b) || b.starts_with(&a) {
-        return Err("The game cannot move into its own folder.".into());
+        return Err(t!("moving.the_game_cannot_move_into_its").into());
     }
     match files::made(from) {
         Some(_) => Ok(()),
         None => match stranger(from) {
-            Some(name) => Err(format!(
-                "The game's folder also holds \"{name}\", which is not the launcher's, so the game cannot be moved."
-            )),
+            Some(name) => Err(t!("moving.the_games_folder_also_holds_which", name)),
             None => Ok(()),
         },
     }
@@ -96,25 +94,21 @@ fn things(game: &Path) -> Result<Vec<Thing>, String> {
     }
     let mut all = Vec::new();
     walk(game, Path::new(""), &mut all)
-        .map_err(|error| format!("The game's folder cannot be read: {error}."))?;
+        .map_err(|error| t!("moving.the_games_folder_cannot_be_read", error))?;
     Ok(all)
 }
 
 /// Moves the game from `from` to `to`, which [`may_move`] allowed. True when `from` is still there,
 /// whole, for [`remove_old`] to remove.
 pub fn run(from: &Path, to: &Path, progress: &Progress) -> Result<bool, String> {
-    let failed = |error: io::Error| {
-        match error.kind() {
-        io::ErrorKind::PermissionDenied => {
-            "Windows does not let the game's folder move. Close the game and every window that shows the folder, then try again.".to_owned()
-        }
-        _ => format!("The game was not moved: {error}."),
-    }
+    let failed = |error: io::Error| match error.kind() {
+        io::ErrorKind::PermissionDenied => t!("moving.windows_does_not_let_the_games").to_owned(),
+        _ => t!("moving.the_game_was_not_moved", error),
     };
     if is_half(to) {
         clear(to).map_err(failed)?;
     }
-    let made = files::would_be_made(to).ok_or("To move the game, choose an empty folder.")?;
+    let made = files::would_be_made(to).ok_or(t!("moving.to_move_the_game_choose_an"))?;
     if made == Made::Inside {
         fs::remove_dir(to).map_err(failed)?;
     }
@@ -182,7 +176,7 @@ fn copy(from: &Path, to: &Path, made: Made, progress: &Progress) -> Result<(), S
         fs::copy(&old, &new).map_err(|error| files::cannot_write(&new, &error))?;
         let whole = files::hash_of(&old).ok().zip(files::hash_of(&new).ok());
         if whole.is_none_or(|(old, new)| old != new) {
-            return Err(format!("{} was not copied right.", new.display()));
+            return Err(t!("moving.was_not_copied_right", path = new.display()));
         }
         progress.done.fetch_add(*size, Ordering::Relaxed);
         Ok(())
@@ -194,15 +188,13 @@ fn copy(from: &Path, to: &Path, made: Made, progress: &Progress) -> Result<(), S
 
 /// Removes the game in `from` that [`run`] copied to `to`, unless something came to it since.
 pub fn remove_old(from: &Path, to: &Path) -> Result<(), String> {
-    let left = |why: &str| {
-        format!("The game is moved. The old one is still in {}: {why}.", from.display())
-    };
-    for thing in things(from).map_err(|_| left("it cannot be read"))? {
+    let left = |why: &str| t!("moving.the_game_is_moved_the_old", folder = from.display(), why);
+    for thing in things(from).map_err(|_| left(t!("moving.it_cannot_be_read")))? {
         if let Thing::File(path, size) = thing
             && !path.starts_with(OWN)
             && fs::metadata(to.join(&path)).map(|about| about.len()).ok() != Some(size)
         {
-            return Err(left(&format!("{} changed", path.display())));
+            return Err(left(&t!("moving.changed", path = path.display())));
         }
     }
     let made = files::made(from);

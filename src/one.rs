@@ -19,7 +19,7 @@ pub fn claim(own: &Path, wait: Duration) -> Result<Option<File>, String> {
     let since = Instant::now();
     let _ = fs::create_dir_all(own);
     let lock = File::create(own.join(LOCK)).map_err(|error| {
-        format!("The launcher cannot start, because it cannot write to {}: {error}.", own.display())
+        t!("one.the_launcher_cannot_start_because_it", folder = own.display(), error)
     })?;
     loop {
         match lock.try_lock() {

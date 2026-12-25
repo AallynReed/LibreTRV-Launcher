@@ -70,8 +70,8 @@ pub const STOPPED: &str = "Stopped.";
 /// The list of `build` from the server.
 pub fn list(agent: &Agent, base: &str, build: &str) -> Result<FileList, String> {
     let bytes = server::get(agent, &format!("{base}/builds/{build}.json"), LIST_MAX)?;
-    let list: FileList =
-        serde_json::from_slice(&bytes).map_err(|_| "The file list cannot be read.".to_owned())?;
+    let list: FileList = serde_json::from_slice(&bytes)
+        .map_err(|_| t!("files.the_file_list_cannot_be_read").to_owned())?;
     checked(list, build)
 }
 
@@ -254,10 +254,10 @@ fn checked(list: FileList, build: &str) -> Result<FileList, String> {
         text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     };
     if list.build != build {
-        return Err("The file list is for another version of the game.".into());
+        return Err(t!("files.the_file_list_is_for_another").into());
     }
     match list.files.iter().find(|file| !hash(&file.sha256) || !inside(&file.path)) {
-        Some(file) => Err(format!("The file list names a file that is not allowed: {}", file.path)),
+        Some(file) => Err(t!("files.the_file_list_names_a_file", path = file.path)),
         None => Ok(list),
     }
 }
@@ -351,10 +351,10 @@ pub fn room(folder: &Path, need: u64) -> Result<(), String> {
         .filter(|disk| whole.starts_with(disk.mount_point()))
         .max_by_key(|disk| disk.mount_point().as_os_str().len());
     match disk.map(sysinfo::Disk::available_space) {
-        Some(free) if free < need => Err(format!(
-            "The game needs {} more, and the disk has {} free. Make room, or choose another folder in Settings.",
-            look::size(need),
-            look::size(free)
+        Some(free) if free < need => Err(t!(
+            "files.the_game_needs_more_and_the",
+            need = look::size(need),
+            free = look::size(free)
         )),
         _ => Ok(()),
     }
@@ -450,7 +450,7 @@ fn download(
         progress.done.fetch_sub(counted, Ordering::Relaxed);
         tried += 1;
         if tried == TRIES || miss.again == Again::Never {
-            return Err(format!("{} could not be downloaded. {}", file.path, miss.why));
+            return Err(t!("files.could_not_be_downloaded", path = file.path, why = miss.why));
         }
         if miss.again == Again::Later {
             let until = Instant::now() + Duration::from_secs(1 << (tried - 1));
@@ -527,7 +527,7 @@ fn attempt(
                     408 | 429 | 500.. => Again::Later,
                     _ => Again::Never,
                 };
-                return Err(Miss::new(again, format!("The server answered with error {status}.")));
+                return Err(Miss::new(again, t!("files.the_server_answered_with_error", status)));
             }
         }
         let mut to = OpenOptions::new()
@@ -545,7 +545,7 @@ fn attempt(
                 return Err(Miss::new(Again::Never, STOPPED));
             }
             let read = from.read(&mut chunk).map_err(|error| {
-                Miss::new(Again::Later, format!("The download broke off: {error}."))
+                Miss::new(Again::Later, t!("files.the_download_broke_off_with", error))
             })?;
             if read == 0 {
                 break;
@@ -560,11 +560,11 @@ fn attempt(
         count(have);
     }
     if have < file.size {
-        return Err(Miss::new(Again::Later, "The download broke off."));
+        return Err(Miss::new(Again::Later, t!("files.the_download_broke_off")));
     }
     if have != file.size || hex(&hasher.finalize()) != file.sha256 {
         let _ = fs::remove_file(part);
-        return Err(Miss::new(Again::Now, "What arrived is not the right file."));
+        return Err(Miss::new(Again::Now, t!("files.what_arrived_is_not_the_right")));
     }
     Ok(())
 }
@@ -584,11 +584,11 @@ fn put(part: &Path, to: &Path, last: bool) -> io::Result<()> {
 
 pub fn cannot_write(path: &Path, error: &io::Error) -> String {
     match error.kind() {
-        io::ErrorKind::StorageFull => "The disk is full.".into(),
+        io::ErrorKind::StorageFull => t!("files.the_disk_is_full").into(),
         io::ErrorKind::PermissionDenied => {
-            format!("{} cannot be written. Close the game and try again.", path.display())
+            t!("files.cannot_be_written_close_the_game", path = path.display())
         }
-        _ => format!("{} cannot be written: {error}.", path.display()),
+        _ => t!("files.cannot_be_written", path = path.display(), error),
     }
 }
 

@@ -2,7 +2,6 @@
 //! one sees the list, and gets those mods from the hub once they say so.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -57,13 +56,13 @@ fn encode(mods: &[Named]) -> String {
 
 fn decode(code: &str) -> Result<Vec<Named>, String> {
     let code: String = code.chars().filter(|c| !c.is_whitespace() && *c != '`').collect();
-    let code = code.strip_prefix(START).ok_or("That is not a mod code.")?;
+    let code = code.strip_prefix(START).ok_or(t!("share.that_is_not_a_mod_code"))?;
     let whole = || {
         let body = py::b64decode(code).ok().filter(|_| code.len() < LONGEST)?;
         let (body, check) = body.split_at_checked(body.len().checked_sub(CHECK)?)?;
         (Sha256::digest(body)[..CHECK] == *check).then(|| body.to_owned())
     };
-    let body = whole().ok_or("The code is not whole. Copy all of it.")?;
+    let body = whole().ok_or(t!("share.the_code_is_not_whole_copy"))?;
     let mut rest = body.as_slice();
     let mut mods = Vec::new();
     while let Some((&long, after)) = rest.split_first() {
@@ -73,12 +72,12 @@ fn decode(code: &str) -> Result<Vec<Named>, String> {
             let id = str::from_utf8(id).ok().filter(|id| is_id(id))?.to_owned();
             Some((Named { id, version: *version }, after))
         };
-        let (one, after) = read().ok_or("The code names something that is not a mod.")?;
+        let (one, after) = read().ok_or(t!("share.the_code_names_something_that_is"))?;
         mods.push(one);
         rest = after;
     }
     if mods.is_empty() || mods.len() > MOST {
-        return Err(format!("A code has 1 to {MOST} mods."));
+        return Err(t!("share.a_code_has_1_to_mods", most = MOST));
     }
     Ok(mods)
 }
@@ -102,15 +101,15 @@ fn text(value: &Value) -> String {
 }
 
 fn read(answer: Result<http::Response, impl std::fmt::Display>) -> Result<Option<Value>, String> {
-    let answer = answer.map_err(|error| format!("The Mods hub cannot be reached: {error}."))?;
+    let answer = answer.map_err(|error| t!("share.the_mods_hub_cannot_be_reached", error))?;
     match answer.status() {
         200 => {
             let bytes = http::read_bytes(answer, ANSWER_MAX).map_err(|error| error.to_string());
             let read = bytes.ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
-            read.map(Some).ok_or_else(|| "The Mods hub's answer cannot be read.".into())
+            read.map(Some).ok_or_else(|| t!("share.the_mods_hubs_answer_cannot_be").into())
         }
         404 | 410 => Ok(None),
-        status => Err(format!("The Mods hub answered with an error: {status}.")),
+        status => Err(t!("share.the_mods_hub_answered_with_an", status)),
     }
 }
 
@@ -152,7 +151,7 @@ fn known(hub: &str, hashes: &[String]) -> Result<HashMap<String, (String, String
 fn hashed(mine: Vec<Mine>) -> Result<Vec<(Mine, String)>, String> {
     let hash = |one: Mine| {
         let hash = files::hash_of(Path::new(&one.path));
-        let hash = hash.map_err(|error| format!("{} cannot be read: {error}.", one.name))?;
+        let hash = hash.map_err(|error| t!("share.cannot_be_read", name = one.name, error))?;
         Ok((one, hash))
     };
     mine.into_iter().map(hash).collect()
@@ -178,7 +177,7 @@ fn make(hub: &str, mine: Vec<Mine>) -> Result<Made, String> {
         }
     }
     if named.len() > MOST {
-        return Err(format!("A code holds {MOST} mods. Turn some off first."));
+        return Err(t!("share.a_code_holds_mods_turn_some", most = MOST));
     }
     let code = (!named.is_empty()).then(|| encode(&named));
     Ok(Made { code, count: named.len(), not })
@@ -296,18 +295,18 @@ fn fetch(folder: &Path, want: &Want) -> Result<String, String> {
     let ask = http::get(&want.url).timeout(Duration::from_secs(600));
     let answer = http::send(ask).map_err(|error| error.to_string())?;
     if answer.status() != 200 {
-        return Err(format!("the Mods hub answered with an error: {}", answer.status()));
+        return Err(t!("share.the_mods_hub_answered", status = answer.status()));
     }
     let bytes = http::read_bytes(answer, want.size + 1).map_err(|error| error.to_string())?;
     if files::hex(&Sha256::digest(&bytes)) != want.sha256 {
-        return Err("it did not arrive as the Mods hub has it".into());
+        return Err(t!("share.it_did_not_arrive_as_the").into());
     }
     let name = file_name(want, &bytes)?;
     let mods = folder.join("mods");
     if let Some(there) = assign::held(&mods, &name)
         && want.old.as_ref().is_none_or(|old| !same(old, &there))
     {
-        return Err(format!("another mod in the game has the file name {name}"));
+        return Err(t!("share.another_mod_in_the_game_has", name));
     }
     let new = folder.join(files::OWN).join(format!("{}.part", want.sha256));
     let kept = new.parent().map_or(Ok(()), std::fs::create_dir_all);
@@ -335,7 +334,7 @@ fn file_name(want: &Want, bytes: &[u8]) -> Result<String, String> {
         Some(want.title.clone())
     } else {
         let read = TroveMod::read_tmod(Path::new("new.tmod"), bytes.to_vec(), true);
-        let read = read.map_err(|error| format!("it is not a mod: {error}"))?;
+        let read = read.map_err(|error| t!("share.it_is_not_a_mod", error))?;
         read.name().map(str::to_owned)
     };
     let mut name = title.unwrap_or_else(|| want.title.clone());
@@ -345,7 +344,7 @@ fn file_name(want: &Want, bytes: &[u8]) -> Result<String, String> {
     if files::inside(&name) && !name.starts_with('.') {
         Ok(name)
     } else {
-        Err(format!("its name does not fit a file: {name}"))
+        Err(t!("share.its_name_does_not_fit_a", name))
     }
 }
 
@@ -358,7 +357,7 @@ fn get(folder: &Path, plan: &Plan, others: bool, rules: &[Rule]) -> Result<Optio
             (State::Get | State::Swap, _) => match fetch(folder, want) {
                 Ok(name) => names.push(name),
                 Err(why) => {
-                    failed.push(format!("{} was not added: {why}.", want.title));
+                    failed.push(t!("share.was_not_added", title = want.title, why));
                     names.extend(want.old.as_deref().and_then(assign::name));
                 }
             },
@@ -385,13 +384,14 @@ fn get(folder: &Path, plan: &Plan, others: bool, rules: &[Rule]) -> Result<Optio
         .partition(|one| broken.iter().any(|broken| broken.file == Path::new(&one.path)));
     mods::turn(folder, &paths(bad, false), false)?;
     mods::turn(folder, &paths(good, true), true)?;
-    failed.extend(broken.iter().map(|one| format!("{} is not allowed on this server.", one.name)));
+    failed.extend(
+        broken.iter().map(|one| t!("share.is_not_allowed_on_this_server", name = one.name)),
+    );
     if !failed.is_empty() {
         return Err(failed.join(" "));
     }
     let count = plan.to_get().count();
-    let mods = if count == 1 { "mod" } else { "mods" };
-    Ok(Some(format!("{count} {mods} added, and all of the code's that could be are on.")))
+    Ok(Some(many!(count, "share.added", count)))
 }
 
 #[derive(Clone)]
@@ -513,7 +513,7 @@ pub fn update(mods: &mut Mods, message: Message) -> Task<app::Message> {
             mods.share = None;
             mods.listing = None;
             let done = mods.change_all(move |_| get(&folder, &plan, others, &rules));
-            mods.said = Some("Getting the mods of the code.".into());
+            mods.said = Some(t!("share.getting_the_mods_of_the_code").into());
             return done;
         }
         _ => {}
@@ -529,52 +529,53 @@ pub fn view<'a>(mods: &'a Mods, share: &'a Share) -> Part<'a> {
     let any = mods.mine.iter().flatten().any(|one| one.on);
     let make = (any && !share.working).then(|| say(Message::Make));
     let mut ours = column![
-        strong("Share your mods", 18.0),
-        words(
-            "Asks the Mods hub which of the mods that are on it has, and makes a code of them.",
-            14.0,
-            look::INK_2,
-        ),
+        strong(t!("share.share_your_mods"), 18.0),
+        words(t!("share.asks_the_mods_hub_which_of"), 14.0, look::INK_2,),
     ]
     .spacing(10);
     if let Some(made) = &share.made {
         if let Some(code) = &made.code {
-            let mods = if made.count == 1 { "mod" } else { "mods" };
             let shown: String = code.chars().take(60).collect();
             let shown = if shown.len() < code.len() { format!("{shown}...") } else { shown };
-            let copy = if share.copied { "Copied" } else { "Copy the code" };
+            let copy = if share.copied { t!("share.copied") } else { t!("share.copy_the_code") };
             ours = ours
-                .push(words(format!("A code for {} {mods}:", made.count), 14.0, look::INK))
+                .push(words(
+                    many!(made.count, "share.a_code_for", count = made.count),
+                    14.0,
+                    look::INK,
+                ))
                 .push(words(shown, 13.0, look::INK_2))
                 .push(plain(copy, Some(say(Message::Copy))));
         } else {
-            ours = ours.push(words("The Mods hub has none of them.", 14.0, look::INK));
+            ours = ours.push(words(t!("share.the_mods_hub_has_none_of"), 14.0, look::INK));
         }
         if !made.not.is_empty() {
-            let mut not = String::from("Not shared, as they are not on the Mods hub: ");
-            let _ = write!(not, "{}.", made.not.join(", "));
+            let not = t!("share.not_shared_as_they_are_not", not = made.not.join(", "));
             ours = ours.push(words(not, 14.0, look::MARK));
         }
     } else {
-        let label = if share.working { "Asking the Mods hub" } else { "Make a code" };
+        let label =
+            if share.working { t!("share.asking_the_mods_hub") } else { t!("share.make_a_code") };
         ours = ours.push(steady(label, make));
     }
     let look = (!share.working && !share.typed.trim().is_empty()).then(|| say(Message::Look));
-    let field = text_input("Paste a code here", &share.typed)
+    let field = text_input(t!("share.paste_a_code_here"), &share.typed)
         .id("code")
         .on_input(|typed| say(Message::Typed(typed)))
         .on_submit_maybe(look.clone())
         .padding([8, 12])
         .size(15)
         .style(look::field)
+        .font(look::font())
         .width(Length::Fill);
     let theirs = column![
-        strong("Use a code", 18.0),
-        words("Shows its mods first; nothing is added until you say so.", 14.0, look::INK_2),
-        row![field, steady("Show its mods", look)].spacing(10),
+        strong(t!("share.use_a_code"), 18.0),
+        words(t!("share.shows_its_mods_first_nothing_is"), 14.0, look::INK_2),
+        row![field, steady(t!("share.show_its_mods"), look)].spacing(10),
     ]
     .spacing(10);
-    let whole = column![ours, theirs].push(trouble).push(link("Back", say(Message::Close)));
+    let whole =
+        column![ours, theirs].push(trouble).push(link(t!("share.back"), say(Message::Close)));
     let whole = container(whole.spacing(26).max_width(620)).center_x(Length::Fill);
     scrollable(whole.padding([8, 16])).style(look::scroll).height(Length::Fill).into()
 }
@@ -582,11 +583,11 @@ pub fn view<'a>(mods: &'a Mods, share: &'a Share) -> Part<'a> {
 fn planned<'a>(mods: &'a Mods, share: &'a Share, plan: &'a Plan) -> Part<'a> {
     let rows = plan.wants.iter().map(|want| {
         let (said, colour) = match want.state {
-            State::Here => ("In the game".to_owned(), look::INK_2),
+            State::Here => (t!("share.in_the_game").to_owned(), look::INK_2),
             State::Get => (look::size(want.size), look::INK),
-            State::Swap => (format!("{}, instead of yours", look::size(want.size)), look::INK),
-            State::Locked => ("Yours is locked and stays".to_owned(), look::MARK),
-            State::Gone => ("Not on the Mods hub any more".to_owned(), look::BAD),
+            State::Swap => (t!("share.instead_of_yours", size = look::size(want.size)), look::INK),
+            State::Locked => (t!("share.yours_is_locked_and_stays").to_owned(), look::MARK),
+            State::Gone => (t!("share.not_on_the_mods_hub_any").to_owned(), look::BAD),
         };
         let by = [want.author.as_str(), want.tag.as_str()];
         let by = by.into_iter().filter(|one| !one.is_empty()).collect::<Vec<_>>().join(", ");
@@ -603,29 +604,26 @@ fn planned<'a>(mods: &'a Mods, share: &'a Share, plan: &'a Plan) -> Part<'a> {
     let (count, size) =
         plan.to_get().fold((0, 0), |(count, size), one| (count + 1, size + one.size));
     let label = match count {
-        0 => "Turn them on".to_owned(),
-        1 => format!("Get 1 mod, {}", look::size(size)),
-        _ => format!("Get {count} mods, {}", look::size(size)),
+        0 => t!("share.turn_them_on").to_owned(),
+        _ => many!(count, "share.get", count, size = look::size(size)),
     };
     let some = plan.wants.iter().any(|want| want.state != State::Gone);
     let get = (some && mods.doing.is_empty()).then(|| say(Message::Get));
-    let get = iced::widget::button(iced::widget::text(label).size(15))
+    let get = iced::widget::button(look::label(label).size(15))
         .padding([8, 16])
         .style(look::plain_button)
         .on_press_maybe(get);
     let others = checkbox(share.others)
-        .label("Turn my other mods off")
+        .label(t!("share.turn_my_other_mods_off"))
         .on_toggle(|on| say(Message::Others(on)))
         .size(18)
         .text_size(15)
-        .style(look::check);
-    let buttons = row![reach(get, true), reach(others, true), link("Back", say(Message::Close))];
-    let one = plan.wants.len() == 1;
-    let title = if one {
-        "The mod of this code".into()
-    } else {
-        format!("The {} mods of this code", plan.wants.len())
-    };
+        .style(look::check)
+        .font(look::font());
+    let buttons =
+        row![reach(get, true), reach(others, true), link(t!("share.back"), say(Message::Close))];
+    let count = plan.wants.len();
+    let title = many!(count, "share.the_mods_of_this_code", count);
     let whole = column![strong(title, 18.0), rows, buttons.spacing(18).align_y(Alignment::Center),];
     center(whole.spacing(12).max_width(760)).into()
 }

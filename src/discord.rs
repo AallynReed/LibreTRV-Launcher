@@ -121,7 +121,7 @@ impl Pipe {
     fn show(&mut self, server: Option<&str>) -> io::Result<()> {
         self.said += 1;
         let activity = server.map(|server| {
-            let words: String = format!("Playing on {server}").chars().take(128).collect();
+            let words: String = t!("discord.playing_on", server).chars().take(128).collect();
             json!({ "details": words })
         });
         let args = json!({ "pid": std::process::id(), "activity": activity });

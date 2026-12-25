@@ -27,6 +27,7 @@ use crate::seasons::{self, Pick, Season};
 use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings, Shade, TextSize};
 use crate::shots::{self, Shots};
+use crate::texts::{self, Language};
 use crate::{VERSION, apart, kept, keys, look, moving, one, pc, share, update, view};
 
 /// A sign-in is good for 12 hours on the server; the launcher asks again a little before.
@@ -151,6 +152,8 @@ pub enum Message {
     Key(keyboard::Event),
     Shade(Shade),
     Text(TextSize),
+    /// The language picked, or none for the one of Windows.
+    Language(Option<Language>),
     Theme(Pick),
     Unfocused,
     /// Makes the window large enough for the text.
@@ -329,7 +332,7 @@ impl Launcher {
         launcher.say(&format!("Launcher {VERSION} started."));
         let task = launcher.ask_server();
         if launcher.settings.damaged {
-            let why = "The launcher's settings were damaged, so it starts with new ones. Choose your game folder in Settings again.";
+            let why = t!("app.the_launchers_settings_were_damaged_so");
             launcher.trouble = Some((Place::Files, why.into()));
             launcher.log.error(why, &[]);
         }
@@ -422,7 +425,7 @@ impl Launcher {
 
     fn title(&self) -> String {
         match &self.info {
-            Some(info) => format!("{} Launcher", info.name),
+            Some(info) => t!("app.title", name = info.name),
             None => "LibreTRV Launcher".to_owned(),
         }
     }
@@ -532,9 +535,8 @@ impl Launcher {
         self.mods_open = true;
         self.shots.open = false;
         self.account.hide();
-        self.mods.trouble = (!others.is_empty()).then(|| {
-            "Only .tmod, .zip and .tpack files are taken; the others are left out.".into()
-        });
+        self.mods.trouble =
+            (!others.is_empty()).then(|| t!("app.only_tmod_zip_and_tpack_files").into());
         if files.is_empty() {
             return;
         }
@@ -759,7 +761,7 @@ impl Launcher {
                 return Task::none();
             }
             self.files = Files::Unknown;
-            let why = "This server does not hand out the game's files. Choose the folder that has them in Settings.";
+            let why = t!("app.this_server_does_not_hand_out");
             return self.fail(Place::Files, why.into());
         };
         let build = info.build.clone();
@@ -938,14 +940,14 @@ impl Launcher {
         self.passing.retain(|session| session.signed.name != name);
         if !reply.had_token {
             let ended = self.passing.len() < passing;
-            return ended.then(|| "Sign in again to play.".to_owned());
+            return ended.then(|| t!("app.sign_in_again_to_play").to_owned());
         }
         let kept = match &answer.token {
             Some(token) => kept::save(server, name, token),
             None => Err(String::new()),
         };
         let Err(why) = kept else {
-            return Some("This launcher stays signed in.".to_owned());
+            return Some(t!("app.this_launcher_stays_signed_in").to_owned());
         };
         // What is left there signs in no more.
         let _ = kept::forget(server, name);
@@ -955,7 +957,7 @@ impl Launcher {
             self.name = name.to_owned();
             self.name_hidden = true;
         }
-        Some(format!("{why} Sign in again to play.").trim_start().to_owned())
+        Some(format!("{why} {}", t!("app.sign_in_again_to_play")).trim_start().to_owned())
     }
 
     fn end_code(&mut self) {
@@ -996,7 +998,7 @@ impl Launcher {
             return shown.to_owned();
         }
         let at = self.accounts().iter().position(|account| *account == name);
-        at.map_or_else(|| "Account".to_owned(), |at| format!("Account {}", at + 1))
+        at.map_or_else(|| t!("app.account").to_owned(), |at| t!("app.account_number", at = at + 1))
     }
 
     /// Asks for the In-Game Names of the kept accounts that have none yet.
@@ -1052,7 +1054,7 @@ impl Launcher {
         self.name = name;
         self.name_hidden = true;
         self.adding = true;
-        let why = "Type this account's password once more.";
+        let why = t!("app.type_this_accounts_password_once_more");
         self.fail(Place::SignIn, why.into()).chain(operation::focus("password"))
     }
 
@@ -1077,7 +1079,8 @@ impl Launcher {
         let signed = Box::new(signed.clone());
         work(move || {
             let checked = catch_unwind(AssertUnwindSafe(|| rules::enforce(&rules, &folder)));
-            let checked = checked.unwrap_or_else(|_| Err("The mods could not be checked.".into()));
+            let checked =
+                checked.unwrap_or_else(|_| Err(t!("app.the_mods_could_not_be_checked").into()));
             Message::ModsChecked(signed, folder, checked)
         })
     }
@@ -1099,7 +1102,7 @@ impl Launcher {
             self.say(&format!("Not every rule about mods was checked. {why}"));
         }
         if !broken.is_empty() {
-            let server = self.info.as_ref().map_or("The server", |info| &info.name);
+            let server = self.info.as_ref().map_or(t!("app.the_server"), |info| &info.name);
             let why = rules::told(server, &broken);
             return self.fail(Place::Files, why);
         }
@@ -1187,7 +1190,7 @@ impl Launcher {
                 self.check(false)
             }
             Files::Lacking(..) if !self.games.is_empty() => {
-                self.fail(Place::Files, "Close the game first, then update it.".into())
+                self.fail(Place::Files, t!("app.close_the_game_first_then_update").into())
             }
             Files::Lacking(list, _) => {
                 let list = Arc::clone(list);
@@ -1340,8 +1343,9 @@ impl Launcher {
         let kernel = sysinfo::System::kernel_version().unwrap_or_default();
         let build = self.info.as_ref().map_or("unknown", |info| info.build.as_str());
         let mut text = format!(
-            "LibreTRV Launcher {VERSION}\nWindows: {windows} ({kernel})\nGame build: {build}, {state}\n\
+            "LibreTRV Launcher {VERSION}\nWindows: {windows} ({kernel})\nLanguage: {}\nGame build: {build}, {state}\n\
              Folder: {}\nMods: {} on, {off} off, {own} accounts with mods of their own\n",
+            texts::language().name(),
             game.display(),
             mods.len() - off,
         );
@@ -1460,7 +1464,7 @@ impl Launcher {
             Message::Arrange => return self.arrange(),
             Message::Arranged(done) => {
                 if let Err(why) = done {
-                    let why = format!("The windows could not be arranged: {why}");
+                    let why = t!("app.the_windows_could_not_be_arranged", why);
                     return self.fail(Place::SignIn, why);
                 }
             }
@@ -1481,8 +1485,8 @@ impl Launcher {
             }
             Message::PickFiles => {
                 return work(|| {
-                    let picker =
-                        rfd::FileDialog::new().add_filter("Trove mods", &["tmod", "zip", "tpack"]);
+                    let picker = rfd::FileDialog::new()
+                        .add_filter(t!("app.trove_mods"), &["tmod", "zip", "tpack"]);
                     Message::Files(picker.pick_files().unwrap_or_default())
                 });
             }
@@ -1584,6 +1588,11 @@ impl Launcher {
                 self.settings.text = text;
                 self.save();
                 return Task::done(Message::Fit);
+            }
+            Message::Language(picked) => {
+                self.settings.language = picked;
+                self.save();
+                texts::pick(picked);
             }
             Message::Fit => {
                 let (text, least) = (self.settings.text, least_size(self.settings.text));
@@ -1701,7 +1710,7 @@ impl Launcher {
                     return self.fail(Place::Files, why);
                 }
                 if self.settings.is_taken(&self.own, &folder) {
-                    let why = "Another server's game is there. Choose a folder of its own.";
+                    let why = t!("app.another_servers_game_is_there_choose");
                     return self.fail(Place::Files, why.into());
                 }
                 let from = self.folder();
@@ -1855,7 +1864,7 @@ impl Launcher {
             Ok(Some(exe)) => match update::start(&exe) {
                 Ok(()) => return true,
                 Err(error) => {
-                    let why = format!("The updated launcher did not start: {error}.");
+                    let why = t!("app.the_updated_launcher_did_not_start", error);
                     self.trouble = Some((Place::Server, why));
                 }
             },
@@ -1987,8 +1996,11 @@ impl Launcher {
         let soon = ended.iter().find(|game| game.age() < TOO_SOON);
         let crashed = ended.iter().find(|game| game.crashed).or(soon);
         if let Some(game) = crashed {
-            let how = if game.crashed { "crashed" } else { "closed right after it started" };
-            let why = format!("The game of {} {how}.", self.label(&game.name));
+            let why = if game.crashed {
+                t!("app.the_game_of_crashed", name = self.label(&game.name))
+            } else {
+                t!("app.the_game_of_closed_right_after", name = self.label(&game.name))
+            };
             self.crashed = Some(game.name.clone());
             self.trouble = Some((Place::Files, why));
         }
@@ -2090,7 +2102,7 @@ pub mod tests {
     pub fn press(launcher: &mut Launcher, words: &str, picture: &str) -> usize {
         let window: Simulator<Message> = Simulator::with_size(
             iced::Settings { default_font: look::FONT, ..iced::Settings::default() },
-            Size::new(1000.0, 640.0),
+            Size::new(1000.0, if launcher.settings_open { 800.0 } else { 640.0 }),
             view::view(launcher),
         );
         let mut window = window;
@@ -2108,6 +2120,95 @@ pub mod tests {
             let _ = launcher.update(message);
         }
         count
+    }
+
+    /// Draws the window in each look, scrolled to what has the id `at`.
+    fn look_at(launcher: &mut Launcher, name: &str, at: &str) {
+        keys::tests::each_look(|shade, size, look| {
+            let _ = launcher.update(Message::Shade(shade));
+            let theme = launcher.theme.clone();
+            let mut window = keys::tests::Window::new(view::view(launcher), size);
+            window.show(at);
+            window.save(&theme, &format!("{name}-{look}"));
+        });
+    }
+
+    #[test]
+    fn it_speaks_the_language_picked() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        launcher.settings_open = true;
+        press(&mut launcher, "Deutsch", "language");
+        assert_eq!(settings::language(own.path()), Some(Language::German));
+        press(&mut launcher, "Schließen", "language-de");
+        press(&mut launcher, "Einstellungen", "language-main");
+        press(&mut launcher, "Wie Windows", "language-windows");
+        assert_eq!(launcher.settings.shade, Shade::Windows, "the first of two is the colours");
+        let _ = launcher.update(Message::Language(None));
+        assert_eq!(
+            (settings::language(own.path()), texts::language()),
+            (None, Language::of_windows())
+        );
+    }
+
+    #[test]
+    fn the_play_tab_fits_every_window() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        launcher.info.as_mut().unwrap().discord_app = Some("1".into());
+        launcher.settings.server.clone_from(&launcher.server);
+        look_at(&mut launcher, "play-form", "");
+        launcher.asks_code = Some(true);
+        launcher.code_ask = "Type the code that we mailed to you.".into();
+        look_at(&mut launcher, "play-code", "");
+        launcher.end_code();
+        signed_in(&mut launcher, "anna");
+        signed_in(&mut launcher, "bert");
+        let server = launcher.server.clone().unwrap();
+        for name in ["anna", "bert"] {
+            launcher.settings.set_together(&server, name, true);
+        }
+        launcher.newer = Some("2030.01.01a".into());
+        look_at(&mut launcher, "play-accounts", "");
+        launcher.crashed = Some("anna".into());
+        launcher.trouble = Some((Place::Files, t!("app.the_game_of_crashed", name = "anna")));
+        launcher.games = vec![Game::running("bert"), Game::running("cleo")];
+        look_at(&mut launcher, "play-crashed", "");
+        launcher.games.clear();
+        (launcher.trouble, launcher.crashed) = (None, None);
+        launcher.files = Files::Fetching;
+        launcher.progress.total.store(8_100_000_000, Ordering::Relaxed);
+        launcher.progress.done.store(1_400_000_000, Ordering::Relaxed);
+        let now = Instant::now();
+        let before = now.checked_sub(Duration::from_secs(4)).unwrap();
+        launcher.pace = [(before, 1_380_000_000), (now, 1_400_000_000)].into();
+        look_at(&mut launcher, "play-fetching", "");
+        launcher.files = Files::Ready;
+        launcher.settings_open = true;
+        look_at(&mut launcher, "settings-top", "");
+        look_at(&mut launcher, "settings-end", "leave");
+        launcher.settings_open = false;
+        launcher.settings.open_server("https://second.example.org");
+        launcher.settings.open_server(&server);
+        launcher.settings_open = true;
+        look_at(&mut launcher, "settings-servers", "leave");
+        launcher.moving = Some(Move { to: "D:/Games/Example".into(), why: None });
+        look_at(&mut launcher, "settings-move", "");
+        launcher.settings_open = false;
+        launcher.adding_server = true;
+        launcher.server = None;
+        look_at(&mut launcher, "play-address", "");
+        launcher.server = Some(server);
+        launcher.mods_open = true;
+        launcher.mods_of = Some("anna".into());
+        look_at(&mut launcher, "mods-shared", "");
+        let file = own.path().join("hat.tmod");
+        std::fs::write(&file, "hat").unwrap();
+        let _ = launcher.update(Message::Files(vec![file]));
+        look_at(&mut launcher, "mods-assign", "");
+        launcher.shots = shots::tests::at(own.path());
+        launcher.shots.open = true;
+        look_at(&mut launcher, "shots-none", "");
     }
 
     /// Waits for what a pressed button makes on its thread.
@@ -2657,7 +2758,7 @@ pub mod tests {
         let mut window = keys::tests::Window::new(view::view(&launcher), size);
         window.tab(true);
         window.save(&theme, "keys-settings");
-        for _ in 0..30 {
+        for _ in 0..45 {
             window.tab(true);
             window.tap(Named::Space);
         }
@@ -3037,17 +3138,9 @@ pub mod tests {
         use account::{Act, Field, Message as Do};
         let own = tempfile::tempdir().unwrap();
         let mut launcher = page_ready(own.path());
-        let sizes = [("least", Size::new(820.0, 580.0)), ("large-text", Size::new(820.0, 512.0))];
+        let least = Size::new(820.0, 580.0);
         let draw = |launcher: &mut Launcher, name: &str, at: &str| {
-            for (shade, word) in [(Shade::Dark, "dark"), (Shade::Light, "light")] {
-                let _ = launcher.update(Message::Shade(shade));
-                let theme = launcher.theme.clone();
-                for (kind, size) in sizes {
-                    let mut window = keys::tests::Window::new(view::view(launcher), size);
-                    window.show(at);
-                    window.save(&theme, &format!("account-{name}-{word}-{kind}"));
-                }
-            }
+            look_at(launcher, &format!("account-{name}"), at);
         };
         draw(&mut launcher, "sign-in", Field::Password.id());
         opened(&mut launcher, r#","two_factor":{"from":"app","recovery":7}"#);
@@ -3064,10 +3157,10 @@ pub mod tests {
         ] {
             let _ = launcher.update(Message::Account(Do::Unfold(act)));
             type_in(&mut launcher, Field::Password, "secret");
-            let stops = keys::tests::Window::new(view::view(&launcher), sizes[0].1).stops(false);
+            let stops = keys::tests::Window::new(view::view(&launcher), least).stops(false);
             assert!(stops > 15, "{name}: {stops}");
             let at = [Field::Password, Field::Name].into_iter().find(|field| {
-                keys::tests::Window::new(view::view(&launcher), sizes[0].1).show(field.id())
+                keys::tests::Window::new(view::view(&launcher), least).show(field.id())
             });
             draw(&mut launcher, name, &at.map_or_else(|| act.id(), |at| at.id().to_owned()));
         }

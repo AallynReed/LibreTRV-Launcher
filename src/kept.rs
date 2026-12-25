@@ -26,7 +26,7 @@ pub fn load(server: &str, name: &str) -> Option<Zeroizing<String>> {
 
 pub fn save(server: &str, name: &str, token: &str) -> Result<(), String> {
     let saved = with(server, name, |entry| entry.set_password(token));
-    saved.map_err(|error| format!("Windows could not keep the sign-in: {error}."))
+    saved.map_err(|error| t!("kept.windows_could_not_keep_the_sign", error))
 }
 
 /// Moves the one sign-in that older launchers kept for a server to its account, `name`.
@@ -39,7 +39,7 @@ pub fn adopt(server: &str, name: &str) -> bool {
 pub fn forget(server: &str, name: &str) -> Result<(), String> {
     match with(server, name, |entry| entry.delete_credential()) {
         Ok(()) | Err(Error::NoEntry) => Ok(()),
-        Err(error) => Err(format!("Windows could not forget the sign-in: {error}.")),
+        Err(error) => Err(t!("kept.windows_could_not_forget_the_sign", error)),
     }
 }
 

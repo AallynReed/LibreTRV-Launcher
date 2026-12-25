@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::seasons::Pick;
+use crate::texts::{self, Language};
 use crate::{files, server};
 
 /// The file beside the launcher that holds the server's address, handed out with it.
@@ -18,6 +19,9 @@ pub const SERVER_FILE: &str = "server.txt";
 pub struct Settings {
     pub shade: Shade,
     pub text: TextSize,
+    /// The language picked; none to read as Windows does.
+    #[serde(deserialize_with = "texts::known")]
+    pub language: Option<Language>,
     pub theme: Pick,
     /// Where the window was.
     pub place: Option<Place>,
@@ -134,6 +138,7 @@ impl Default for Settings {
         Self {
             shade: Shade::default(),
             text: TextSize::default(),
+            language: None,
             theme: Pick::default(),
             place: None,
             server: None,
@@ -156,6 +161,13 @@ impl Default for Settings {
 pub fn own_folder() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
     base.join("LibreTRV")
+}
+
+/// The language picked, before the settings are loaded: a damaged file is left as it is.
+pub fn language(own: &Path) -> Option<Language> {
+    let read = |name| serde_json::from_slice(&fs::read(own.join(name)).ok()?).ok();
+    let settings: Settings = read(FILE).or_else(|| read(BEFORE))?;
+    settings.language
 }
 
 impl Settings {
@@ -185,7 +197,7 @@ impl Settings {
             }
             fs::rename(&new, &file)
         };
-        write().map_err(|error| format!("The settings could not be saved: {error}."))
+        write().map_err(|error| t!("settings.the_settings_could_not_be_saved", error))
     }
 
     fn now(&self) -> Option<&Added> {
@@ -353,10 +365,10 @@ pub fn may_hold_game(folder: &Path) -> Result<(), String> {
         .map(|part| part.as_os_str().to_string_lossy().to_ascii_lowercase())
         .collect();
     if parts.iter().any(|part| part == "glyph" || part == "steamapps") {
-        return Err("That folder belongs to Glyph or Steam. Choose another one, so that your normal game stays as it is.".into());
+        return Err(t!("settings.that_folder_belongs_to_glyph_or").into());
     }
     if files::is_foreign(folder) {
-        return Err("The launcher did not put the game in that folder, so it changes nothing there. Choose an empty folder.".into());
+        return Err(t!("settings.the_launcher_did_not_put_the").into());
     }
     Ok(())
 }
@@ -427,14 +439,20 @@ mod tests {
         kept.shade = Shade::Light;
         kept.text = TextSize::Larger;
         kept.theme = Pick::Never;
+        kept.language = Some(Language::Portuguese);
         kept.place = Some(Place { at: Some((-20.5, 7.0)), size: (900.0, 600.0), maximized: false });
         kept.save(dir.path()).unwrap();
         assert!(Settings::load(dir.path()) == kept);
         let newer: Settings =
             serde_json::from_str(r#"{"shade": "sepia", "text": "huge"}"#).unwrap();
         assert_eq!((newer.shade, newer.text), (Shade::Windows, TextSize::Normal));
+        let newer: Settings =
+            serde_json::from_str(r#"{"language": "xx", "name": "someone"}"#).unwrap();
+        assert_eq!((newer.language, newer.name.as_str()), (None, "someone"));
         kept.save(dir.path()).unwrap();
         fs::write(dir.path().join(FILE), "{").unwrap();
+        assert_eq!(language(dir.path()), Some(Language::Portuguese));
+        assert!(dir.path().join(FILE).exists(), "the damaged file is still there");
         assert!(Settings::load(dir.path()) == kept, "the copy before");
         fs::write(dir.path().join(FILE), "{").unwrap();
         fs::write(dir.path().join(BEFORE), "{").unwrap();

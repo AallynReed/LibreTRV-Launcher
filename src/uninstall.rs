@@ -52,20 +52,17 @@ pub fn run() {
     };
     // Only the installed one: another copy would remove an install that it is not.
     if !install::is_home() {
-        return say(
-            MessageLevel::Info,
-            "Remove the launcher in Windows' Settings, under Apps, Installed apps.",
-        );
+        return say(MessageLevel::Info, t!("uninstall.remove_the_launcher_in_windows_settings"));
     }
     let lock = match one::claim(&own, Duration::ZERO) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
-            return say(MessageLevel::Info, "The launcher is open. Close it, then remove it.");
+            return say(MessageLevel::Info, t!("uninstall.the_launcher_is_open_close_it"));
         }
         Err(why) => return say(MessageLevel::Error, &why),
     };
     if !play::running(&own).is_empty() {
-        return say(MessageLevel::Info, "The game is running. Close it, then remove the launcher.");
+        return say(MessageLevel::Info, t!("uninstall.the_game_is_running_close_it"));
     }
     let settings = Settings::load(&own);
     let Some(with_game) = ask(&settings, &own) else { return };
@@ -78,14 +75,14 @@ pub fn run() {
     }
     if let Err(error) = out.end(std::process::id()) {
         let exe = own.join(install::NAME);
-        let why = format!("{} is still there: {error}. You can delete it.", exe.display());
+        let why = t!("uninstall.is_still_there_you_can_delete", path = exe.display(), error);
         say(MessageLevel::Error, &why);
     }
 }
 
 /// Whether the game goes too; none when nothing goes.
 fn ask(settings: &Settings, own: &Path) -> Option<bool> {
-    let launcher = "Remove LibreTRV Launcher and its saved sign-ins from this PC?";
+    let launcher = t!("uninstall.remove_libretrv_launcher_and_its_saved");
     let dialog = MessageDialog::new().set_title(TITLE).set_level(MessageLevel::Warning);
     let games = settings.game_folders(own);
     let what: Vec<String> =
@@ -94,10 +91,9 @@ fn ask(settings: &Settings, own: &Path) -> Option<bool> {
         let answer = dialog.set_description(launcher).set_buttons(MessageButtons::YesNo).show();
         return (answer == MessageDialogResult::Yes).then_some(false);
     }
-    let what = what.join(" and ");
-    let words = format!(
-        "{launcher}\n\nShould {what} go too? This cannot be undone.\n\nYes removes both, No keeps the game, and Cancel removes nothing."
-    );
+    let too = t!("uninstall.should_this_go_too_it_cannot");
+    let buttons = t!("uninstall.yes_removes_both_no_keeps_the");
+    let words = [launcher, too, &what.join("\n"), buttons].join("\n\n");
     match dialog.set_description(words).set_buttons(MessageButtons::YesNoCancel).show() {
         MessageDialogResult::Yes => Some(true),
         MessageDialogResult::No => Some(false),
@@ -117,8 +113,8 @@ fn what_goes(settings: &Settings, own: &Path, game: &Path) -> Option<String> {
     }
     let folder = game.display();
     Some(match made(settings, own, game) {
-        Some(_) => format!("the game and its mods, with everything in {folder},"),
-        None => format!("the game's files in {folder}"),
+        Some(_) => t!("uninstall.the_game_and_its_mods_with", folder),
+        None => t!("uninstall.the_games_files_in", folder),
     })
 }
 
@@ -141,11 +137,11 @@ impl Out<'_> {
             }
             let made = made(settings, own, &game);
             let all = remove_game(&game, made).map_err(|error| {
-                format!("The game in {} could not be removed: {error}.", game.display())
+                t!("uninstall.the_game_in_could_not_be", folder = game.display(), error)
             })?;
             if !all {
                 let folder = game.display();
-                left.push(format!("What the launcher did not put in {folder} is still there."));
+                left.push(t!("uninstall.what_the_launcher_did_not_put", folder));
             }
         }
         let left = (!left.is_empty()).then(|| left.join("\n"));
@@ -158,12 +154,13 @@ impl Out<'_> {
         }
         install::remove_shortcuts(&own.join(install::NAME), self.places)?;
         for file in own_files(own) {
-            fs::remove_file(&file)
-                .map_err(|error| format!("{} could not be removed: {error}.", file.display()))?;
+            fs::remove_file(&file).map_err(|error| {
+                t!("uninstall.could_not_be_removed", path = file.display(), error)
+            })?;
         }
         match RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(self.key) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                Err(format!("Windows' list of apps could not be changed: {error}."))
+                Err(t!("uninstall.windows_list_of_apps_could_not", error))
             }
             _ => Ok(left),
         }
@@ -382,7 +379,7 @@ mod tests {
         let fetched = format!(r#"{{"Trove_x64.exe": "{game}", "ui/a.swf": "{other}"}}"#);
         put(&folder, ".libretrv/fetched.json", &fetched);
         apart::prepare(&folder, "anna").unwrap();
-        assert!(what_goes(&settings, &own, &folder).unwrap().contains("the game's files"));
+        assert!(what_goes(&settings, &own, &folder).unwrap().contains("The game's files"));
         assert!(out.remove(&settings, true).unwrap().unwrap().contains("is still there"));
         assert_eq!(names(&folder), ["mods", "photos", "ui"]);
         assert!(folder.join("photos/a.png").exists() && folder.join("ui/a.swf").exists());

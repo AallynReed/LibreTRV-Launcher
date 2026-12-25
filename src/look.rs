@@ -6,6 +6,8 @@ use iced::theme::palette::{Extended, Pair};
 use iced::widget::{button, checkbox, container, progress_bar, scrollable, text, text_input};
 use iced::{Background, Border, Color, Font, Shadow, Theme, theme::Palette};
 
+use crate::texts;
+
 pub const fn hex(rgb: u32) -> Color {
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
@@ -99,6 +101,16 @@ const ROUND: f32 = 4.0;
 
 pub const FONT: Font = Font::with_name("Segoe UI");
 
+/// The font of the language that is spoken.
+pub fn font() -> Font {
+    Font::with_name(texts::language().font())
+}
+
+/// Words in that font. A word that is wider than its place breaks instead of being cut.
+pub fn label<'a>(words: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    iced::widget::text(words).font(font()).wrapping(text::Wrapping::WordOrGlyph)
+}
+
 /// A theme with `colours`, which [`of`] reads back in the styles.
 pub fn theme(colours: &Colours) -> Theme {
     let palette = Palette {
@@ -153,7 +165,7 @@ pub fn ink(role: Role) -> impl Fn(&Theme) -> text::Style {
 }
 
 pub fn words<'a>(words: impl text::IntoFragment<'a>, size: f32, colour: Role) -> text::Text<'a> {
-    text(words).size(size).style(ink(colour)).line_height(1.4)
+    label(words).size(size).style(ink(colour)).line_height(1.4)
 }
 
 /// The ring around what the keyboard presses, and the one that sets it off from a picture.
@@ -163,8 +175,8 @@ pub fn ring(theme: &Theme) -> (Border, Border) {
 }
 
 pub fn strong<'a>(words: impl text::IntoFragment<'a>, size: f32) -> text::Text<'a> {
-    let font = Font { weight: Weight::Semibold, ..FONT };
-    text(words).size(size).font(font).line_height(1.3)
+    let font = Font { weight: Weight::Semibold, ..font() };
+    label(words).size(size).font(font).line_height(1.3)
 }
 
 fn edge(colour: Color, width: f32) -> Border {
@@ -360,10 +372,11 @@ pub fn icon() -> Option<iced::window::Icon> {
 /// `bytes` as a player reads a download's size.
 pub fn size(bytes: u64) -> String {
     let mib = bytes as f64 / (1024.0 * 1024.0);
+    let tenths = |size: f64| format!("{size:.1}").replace('.', t!("look.point"));
     match mib {
-        mib if mib >= 1024.0 => format!("{:.1} GB", mib / 1024.0),
-        mib if mib >= 10.0 => format!("{mib:.0} MB"),
-        mib => format!("{mib:.1} MB"),
+        mib if mib >= 1024.0 => t!("look.gb", size = tenths(mib / 1024.0)),
+        mib if mib >= 10.0 => t!("look.mb", size = format!("{mib:.0}")),
+        mib => t!("look.mb", size = tenths(mib)),
     }
 }
 

@@ -67,7 +67,7 @@ impl ServerInfo {
     fn check(self) -> Result<Self, String> {
         let one_line = |value: &str| !value.is_empty() && !value.contains(['"', '\r', '\n', '\0']);
         if !one_line(&self.game) || !one_line(&self.build) || self.build.contains(['/', '\\']) {
-            return Err("The server sent details that this launcher cannot use.".into());
+            return Err(t!("server.the_server_sent_details_that_this").into());
         }
         secure(&self.login)?;
         let others = [&self.files, &self.banner, &self.banner_link, &self.sign_up];
@@ -90,7 +90,7 @@ pub fn secure(url: &str) -> Result<&str, String> {
         Some(("http", rest)) => local(rest),
         _ => false,
     };
-    if clean && fits { Ok(url) } else { Err(format!("\"{url}\" is not an https address.")) }
+    if clean && fits { Ok(url) } else { Err(t!("server.is_not_an_https_address", url)) }
 }
 
 /// The address typed or kept in the server file, with `https://` put in front when it has no
@@ -117,7 +117,7 @@ pub fn agent() -> Agent {
 pub fn info(agent: &Agent, server: &str) -> Result<ServerInfo, String> {
     let bytes = get(agent, &format!("{server}/launcher.json"), INFO_MAX)?;
     let info: ServerInfo = serde_json::from_slice(&bytes)
-        .map_err(|_| "The address answered, but not as a LibreTRV server.".to_owned())?;
+        .map_err(|_| t!("server.the_address_answered_but_not_as").to_owned())?;
     info.check()
 }
 
@@ -141,7 +141,7 @@ fn listed(bytes: &[u8]) -> Option<Vec<String>> {
 pub fn get(agent: &Agent, url: &str, most: u64) -> Result<Vec<u8>, String> {
     let mut answer = agent.get(url).call().map_err(|error| unreachable(&error))?;
     if answer.status() != 200 {
-        return Err(format!("The server answered with error {}.", answer.status().as_u16()));
+        return Err(t!("server.the_server_answered_with_error", status = answer.status().as_u16()));
     }
     let body = answer.body_mut().with_config().limit(most);
     body.read_to_vec().map_err(|error| unreachable(&error))
@@ -151,9 +151,9 @@ pub fn unreachable(error: &ureq::Error) -> String {
     use ureq::Error::{ConnectionFailed, HostNotFound, Io, Timeout};
     match error {
         Io(_) | Timeout(_) | HostNotFound | ConnectionFailed => {
-            "The server cannot be reached. Check your connection, or try again later.".to_owned()
+            t!("server.the_server_cannot_be_reached_check").to_owned()
         }
-        other => format!("The server cannot be reached: {other}."),
+        other => t!("server.the_server_cannot_be_reached", other),
     }
 }
 

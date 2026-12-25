@@ -29,7 +29,6 @@ const fn falls(colours: [u32; 3], size: f32, speed: f32, sway: f32) -> Option<Fa
 #[derive(Debug, PartialEq)]
 pub struct Season {
     pub key: &'static str,
-    pub label: &'static str,
     /// The main button's colour.
     lamp: u32,
     /// The board behind the banner, in the dark and in the light.
@@ -41,14 +40,13 @@ pub struct Season {
 
 const fn season(
     key: &'static str,
-    label: &'static str,
     lamp: u32,
     board: (u32, u32),
     land: [u32; 3],
     falls: Option<Falls>,
 ) -> Season {
     let land = [hex(land[0]), hex(land[1]), hex(land[2])];
-    Season { key, label, lamp, board, land, falls }
+    Season { key, lamp, board, land, falls }
 }
 
 const SNOWY: [u32; 3] = [0xb4cfe0, 0xa3c0d4, 0x8dacc3];
@@ -57,55 +55,20 @@ const SAGE: [u32; 3] = [0xa5ab7e, 0x8f9268, 0x8a6a4c];
 const BEACH: [u32; 3] = [0xefdeb8, 0xdcc398, 0xc7ab7d];
 
 pub const ALL: [Season; 14] = [
-    season("winter", "Winter", 0x8ec9ea, (0x1b3346, 0xcfe2ee), SNOWY, SNOW),
-    season("spring", "Spring", 0xf0a3bf, (0x1f3d2a, 0xd3ead0), GRASS, PETALS),
-    season("summer", "Summer", 0xf7c948, (0x114049, 0xc9ecec), BEACH, None),
-    season("autumn", "Autumn", 0xe58a3c, (0x43291a, 0xf0dcc4), SAGE, LEAVES),
-    season("renewus", "Renewus", 0xe2b35e, (0x1d3350, 0xd6e2ef), SNOWY, SNOW),
-    season(
-        "lunar",
-        "Lunar New Year",
-        0xf2c14e,
-        (0x5a1a1c, 0xf6d5cd),
-        [0xa9b0a2, 0x8f978b, 0x7a8177],
-        PETALS,
-    ),
-    season(
-        "hearts",
-        "Heckbugs In Love",
-        0xf58ac9,
-        (0x47203c, 0xf8d6e8),
-        [0x6b4c50, 0x5d4045, 0x53383d],
-        HEARTS,
-    ),
-    season(
-        "qubeslick",
-        "St. Qubeslick",
-        0x5fcf7a,
-        (0x14452a, 0xc8e9cf),
-        [0x69b083, 0x559a6f, 0x47855e],
-        None,
-    ),
-    season("bunfest", "Bunfest", 0xc7a5f0, (0x2f3657, 0xe2dcf6), GRASS, None),
-    season("splendid", "Splendid Summer", 0xff9a5c, (0x1b3b5c, 0xcfe5f4), BEACH, None),
-    season("sunfest", "Sunfest", 0xffcf3f, (0x5a3510, 0xfbe6b8), BEACH, None),
-    season(
-        "shadowseve",
-        "Shadow's Eve",
-        0xff8a2b,
-        (0x2e1f45, 0xddd3ec),
-        [0x9d92ab, 0x877b98, 0x5f5470],
-        LEAVES,
-    ),
-    season(
-        "turkeytopia",
-        "Turkeytopia",
-        0xe0a13a,
-        (0x4c1f17, 0xf2d8c9),
-        [0xc99e66, 0xb08350, 0x94683c],
-        LEAVES,
-    ),
-    season("snowfest", "Snowfest", 0xf4dfae, (0x17402f, 0xd2e8dc), SNOWY, SNOW),
+    season("winter", 0x8ec9ea, (0x1b3346, 0xcfe2ee), SNOWY, SNOW),
+    season("spring", 0xf0a3bf, (0x1f3d2a, 0xd3ead0), GRASS, PETALS),
+    season("summer", 0xf7c948, (0x114049, 0xc9ecec), BEACH, None),
+    season("autumn", 0xe58a3c, (0x43291a, 0xf0dcc4), SAGE, LEAVES),
+    season("renewus", 0xe2b35e, (0x1d3350, 0xd6e2ef), SNOWY, SNOW),
+    season("lunar", 0xf2c14e, (0x5a1a1c, 0xf6d5cd), [0xa9b0a2, 0x8f978b, 0x7a8177], PETALS),
+    season("hearts", 0xf58ac9, (0x47203c, 0xf8d6e8), [0x6b4c50, 0x5d4045, 0x53383d], HEARTS),
+    season("qubeslick", 0x5fcf7a, (0x14452a, 0xc8e9cf), [0x69b083, 0x559a6f, 0x47855e], None),
+    season("bunfest", 0xc7a5f0, (0x2f3657, 0xe2dcf6), GRASS, None),
+    season("splendid", 0xff9a5c, (0x1b3b5c, 0xcfe5f4), BEACH, None),
+    season("sunfest", 0xffcf3f, (0x5a3510, 0xfbe6b8), BEACH, None),
+    season("shadowseve", 0xff8a2b, (0x2e1f45, 0xddd3ec), [0x9d92ab, 0x877b98, 0x5f5470], LEAVES),
+    season("turkeytopia", 0xe0a13a, (0x4c1f17, 0xf2d8c9), [0xc99e66, 0xb08350, 0x94683c], LEAVES),
+    season("snowfest", 0xf4dfae, (0x17402f, 0xd2e8dc), SNOWY, SNOW),
 ];
 
 pub fn by_key(key: &str) -> Option<&'static Season> {
@@ -165,6 +128,25 @@ impl Pick {
 }
 
 impl Season {
+    pub fn label(&self) -> &'static str {
+        match self.key {
+            "winter" => t!("seasons.winter"),
+            "spring" => t!("seasons.spring"),
+            "summer" => t!("seasons.summer"),
+            "autumn" => t!("seasons.autumn"),
+            "renewus" => t!("seasons.renewus"),
+            "lunar" => t!("seasons.lunar"),
+            "hearts" => t!("seasons.hearts"),
+            "qubeslick" => t!("seasons.qubeslick"),
+            "bunfest" => t!("seasons.bunfest"),
+            "splendid" => t!("seasons.splendid"),
+            "sunfest" => t!("seasons.sunfest"),
+            "shadowseve" => t!("seasons.shadowseve"),
+            "turkeytopia" => t!("seasons.turkeytopia"),
+            _ => t!("seasons.snowfest"),
+        }
+    }
+
     /// This season's colours, made from its lamp and board and kept readable.
     pub fn colours(&self, light: bool) -> Colours {
         let base = if light { LIGHT } else { DARK };

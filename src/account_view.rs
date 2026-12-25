@@ -10,8 +10,6 @@ use crate::look::{self, strong, words};
 use crate::server::ServerInfo;
 use crate::view::{Part, eye, hint, link, plain, plain_as, tab};
 
-const NEW_PASSWORD: &str = "8 to 128 characters, and none that is easily guessed.";
-
 fn send(message: Do) -> Message {
     Message::Account(message)
 }
@@ -19,19 +17,22 @@ fn send(message: Do) -> Message {
 pub fn view(app: &Launcher) -> Part<'_> {
     let page = &app.account;
     let Some(info) = &app.info else {
-        return middle(words("The server has not answered yet.", 16.0, look::INK_2).into());
+        return middle(
+            words(t!("account_view.the_server_has_not_answered_yet"), 16.0, look::INK_2).into(),
+        );
     };
     if !page.codes.is_empty() {
         return codes(page);
     }
     if !info.account || page.absent {
-        let said = "This server's account page is on its website alone.";
-        let site = plain("Open the website", Some(Message::Open(account::website(info))));
+        let said = t!("account_view.this_servers_account_page_is_on");
+        let site =
+            plain(t!("account_view.open_the_website"), Some(Message::Open(account::website(info))));
         let said = words(said, 16.0, look::INK_2);
         return middle(column![said, site].spacing(14).align_x(Alignment::Center).into());
     }
     let Some(of) = page.of.as_deref() else {
-        let said = "Sign in on the Play tab first, then see your account here.";
+        let said = t!("account_view.sign_in_on_the_play_tab");
         return middle(words(said, 16.0, look::INK_2).into());
     };
     let body = match page.about.as_deref().filter(|_| page.is_signed_in()) {
@@ -63,7 +64,10 @@ fn whose<'a>(app: &'a Launcher, of: &'a str) -> Part<'a> {
     }
     let bar = scrollable::Scrollbar::new().width(4).scroller_width(4);
     let tabs = scrollable(tabs).direction(scrollable::Direction::Horizontal(bar));
-    let close = app.account.is_signed_in().then(|| link("Close the account", send(Do::Leave)));
+    let close = app
+        .account
+        .is_signed_in()
+        .then(|| link(t!("account_view.close_the_account"), send(Do::Leave)));
     let whole = row![container(tabs).width(Length::Fill)].push(close).spacing(16);
     whole.align_y(Alignment::Center).into()
 }
@@ -85,6 +89,7 @@ fn field<'a>(page: &'a Page, field: Field, label: String, hint: &'a str, act: Ac
         .padding([8, 12])
         .size(15)
         .style(look::field)
+        .font(look::font())
         .width(Length::Fixed(340.0));
     let below = match &page.wrong {
         Some((spot, why)) if *spot == Spot::At(field) => Some(words(why.as_str(), 13.0, look::BAD)),
@@ -94,12 +99,12 @@ fn field<'a>(page: &'a Page, field: Field, label: String, hint: &'a str, act: Ac
 }
 
 fn password(page: &Page, act: Act) -> Part<'_> {
-    field(page, Field::Password, "Password".into(), "", act)
+    field(page, Field::Password, t!("account_view.password").into(), "", act)
 }
 
 /// The button that does `act`.
 fn does<'a>(page: &Page, act: Act, label: &'a str) -> Part<'a> {
-    let label = if page.working == Some(act) { "Working" } else { label };
+    let label = if page.working == Some(act) { t!("account_view.working") } else { label };
     plain(label, page.may(act).then_some(send(Do::Do(act))))
 }
 
@@ -107,7 +112,7 @@ fn does<'a>(page: &Page, act: Act, label: &'a str) -> Part<'a> {
 fn unfolds<'a>(page: &Page, act: Act, label: &'a str) -> Part<'a> {
     let free = page.working.is_none();
     if page.unfolded == Some(act) {
-        return plain_as(act.id(), "Cancel", free.then_some(send(Do::Fold)));
+        return plain_as(act.id(), t!("account_view.cancel"), free.then_some(send(Do::Fold)));
     }
     plain_as(act.id(), label, free.then_some(send(Do::Unfold(act))))
 }
@@ -129,22 +134,32 @@ fn section<'a>(title: &'a str, button: Option<Part<'a>>, parts: Vec<Part<'a>>) -
 
 fn prompt<'a>(app: &'a Launcher, info: &ServerInfo, of: &str) -> Part<'a> {
     let page = &app.account;
-    let site = link("Open the website", Message::Open(account::website(info)));
-    let label = if page.working == Some(Act::Open) { "Opening" } else { "Open" };
+    let site = link(t!("account_view.open_the_website"), Message::Open(account::website(info)));
+    let label = if page.working == Some(Act::Open) {
+        t!("account_view.opening")
+    } else {
+        t!("account_view.open")
+    };
     let mut buttons = row![does(page, Act::Open, label)].spacing(18).align_y(Alignment::Center);
     let ask: Part = match &page.asks_code {
         Some(from) => {
             let free = page.working.is_none();
             if from == "email" && free {
-                buttons = buttons.push(link("Send another code", send(Do::Again)));
+                buttons = buttons.push(link(t!("account_view.send_another_code"), send(Do::Again)));
             }
-            buttons = buttons.push(link("Back", send(Do::Leave)));
-            let code = field(page, Field::Code, "Code, or a recovery code".into(), "", Act::Open);
+            buttons = buttons.push(link(t!("account_view.back"), send(Do::Leave)));
+            let code = field(
+                page,
+                Field::Code,
+                t!("account_view.code_or_a_recovery_code").into(),
+                "",
+                Act::Open,
+            );
             column![caption(&page.code_ask), code].spacing(10).into()
         }
         None => {
             buttons = buttons.push(site);
-            let why = "Type this account's password to see and change it.";
+            let why = t!("account_view.type_this_accounts_password_to_see");
             column![caption(why), password(page, Act::Open)].spacing(10).into()
         }
     };
@@ -165,14 +180,14 @@ fn codes(page: &Page) -> Part<'_> {
             .map(|code| container(strong(code.as_str(), 18.0)).width(Length::Fixed(260.0)).into());
         row(two).into()
     });
-    let copy = if page.copied { "Copied" } else { "Copy them" };
-    let about = "If you lose your phone or your mail, one of these signs you in instead of a code. Each works once. Write them down: they are shown only now.";
+    let copy = if page.copied { t!("account_view.copied") } else { t!("account_view.copy_them") };
+    let about = t!("account_view.if_you_lose_your_phone_or");
     let card = column![
-        strong("Keep your recovery codes", 20.0),
+        strong(t!("account_view.keep_your_recovery_codes"), 20.0),
         words(about, 14.0, look::INK_2),
         Column::with_children(rows).spacing(8),
         row![
-            plain("I have kept them", Some(send(Do::CodesKept))),
+            plain(t!("account_view.i_have_kept_them"), Some(send(Do::CodesKept))),
             link(copy, send(Do::CopyCodes)),
         ]
         .spacing(18)
@@ -208,18 +223,18 @@ fn held<'a>(page: &'a Page, about: &'a About) -> Option<Part<'a>> {
     let line = |said: String| -> Part<'a> { words(said, 14.0, look::INK).into() };
     let mut lines = Vec::new();
     if !about.approved {
-        lines.push(line("Your account waits for the admin to let you in.".into()));
+        lines.push(line(t!("account_view.your_account_waits_for_the_admin").into()));
     }
     if let Some(at) = about.deleted_at {
-        let said = format!("Your account will be deleted {}.", when(at));
-        let keep = does(page, Act::Keep, "Keep my account");
+        let said = t!("account_view.your_account_will_be_deleted", at = when(at));
+        let keep = does(page, Act::Keep, t!("account_view.keep_my_account"));
         let whole = row![dated(at, said), keep].spacing(16).align_y(Alignment::Center);
         lines.push(whole.into());
     }
     lines.extend(about.restrictions.iter().map(|one| {
         line(match one.ends {
-            Some(at) => format!("{}, ends {}.", one.what, when(at)),
-            None => format!("{}, no end set.", one.what),
+            Some(at) => t!("account_view.restricted_until", what = one.what, at = when(at)),
+            None => t!("account_view.restricted", what = one.what),
         })
     }));
     lines.extend(under(page, Act::Keep));
@@ -233,140 +248,171 @@ fn fact<'a>(label: &'a str, fact: impl Into<Part<'a>>) -> Part<'a> {
 fn overview<'a>(app: &'a Launcher, of: &'a str, about: &'a About) -> Part<'a> {
     let ink = |said: String| -> Part<'a> { words(said, 15.0, look::INK).into() };
     let shown = app.revealed.contains(of);
-    let login = if shown { words(of, 15.0, look::INK) } else { words("Hidden", 15.0, look::INK_2) };
+    let login = if shown {
+        words(of, 15.0, look::INK)
+    } else {
+        words(t!("account_view.hidden"), 15.0, look::INK_2)
+    };
     let login = row![login, eye(!shown, Message::Reveal(of.to_owned()), true)];
     let login = login.spacing(4).align_y(Alignment::Center);
     let now = match (&about.playing, about.last_login) {
         (Some(playing), _) => match &playing.place {
             Some(place) => {
                 let since = span(chrono::Utc::now().timestamp() - playing.since);
-                ink(format!("Playing for {since}, now in {place}"))
+                ink(t!("account_view.playing_for_now_in", since, place))
             }
-            None => ink("Logging in".into()),
+            None => ink(t!("account_view.logging_in").into()),
         },
-        (None, Some(at)) => dated(at, format!("Last login {}", when(at))),
-        (None, None) => ink("No login yet".into()),
+        (None, Some(at)) => dated(at, t!("account_view.last_login", at = when(at))),
+        (None, None) => ink(t!("account_view.no_login_yet").into()),
     };
-    let named = about.name.clone().unwrap_or_else(|| "Not chosen yet".into());
+    let named = about.name.clone().unwrap_or_else(|| t!("account_view.not_chosen_yet").into());
     let clubs = about.clubs.iter().map(|club| format!("{}, {}", club.name, club.rank));
     let clubs = clubs.collect::<Vec<_>>().join("; ");
-    let clubs = if clubs.is_empty() { "None".to_owned() } else { clubs };
+    let clubs = if clubs.is_empty() { t!("account_view.none").to_owned() } else { clubs };
     let grid = column![
         row![
-            fact("In-Game Name", ink(named)),
-            fact("Login name", login),
-            fact("Account number", ink(about.number.to_string())),
+            fact(t!("account_view.in_game_name"), ink(named)),
+            fact(t!("account_view.login_name"), login),
+            fact(t!("account_view.account_number"), ink(about.number.to_string())),
         ],
         row![
-            fact("Mastery Rank", ink(about.mastery.to_string())),
-            fact("Credits", ink(grouped(about.credits))),
-            fact("Cubits", ink(grouped(about.cubits))),
+            fact(t!("account_view.mastery_rank"), ink(about.mastery.to_string())),
+            fact(t!("account_view.credits"), ink(grouped(about.credits))),
+            fact(t!("account_view.cubits"), ink(grouped(about.cubits))),
         ],
         row![
-            fact("Member since", dated(about.member_since, when(about.member_since))),
-            fact("In the game", now),
-            fact("Clubs", ink(clubs)),
+            fact(
+                t!("account_view.member_since"),
+                dated(about.member_since, when(about.member_since))
+            ),
+            fact(t!("account_view.in_the_game"), now),
+            fact(t!("account_view.clubs"), ink(clubs)),
         ],
-        caption("Mastery Rank, credits and cubits are as the game last saved them."),
+        caption(t!("account_view.mastery_rank_credits_and_cubits_are")),
     ];
-    section("Overview", None, vec![grid.spacing(10).into()])
+    section(t!("account_view.overview"), None, vec![grid.spacing(10).into()])
 }
 
 fn logins<'a>(page: &'a Page, about: &'a About) -> Part<'a> {
     let act = Act::Everywhere;
     let mut parts = vec![caption(if about.logins.is_empty() {
-        "No game login is open."
+        t!("account_view.no_game_login_is_open")
     } else {
-        "Each of these lets you in to the game until it ends."
+        t!("account_view.each_of_these_lets_you_in")
     })];
     parts.extend(about.logins.iter().map(|login| {
-        let from = login.address.as_ref().map_or_else(String::new, |at| format!(" from {at}"));
         let used = match login.first_used {
-            Some(at) => format!("first used {}", when(at)),
-            None => "not used yet".to_owned(),
+            Some(at) => t!("account_view.first_used", at = when(at)),
+            None => t!("account_view.not_used_yet").to_owned(),
         };
-        let said = format!("Made {}{from}, {used}, ends {}.", when(login.made), when(login.ends));
+        let (made, ends) = (when(login.made), when(login.ends));
+        let said = match &login.address {
+            Some(from) => t!("account_view.login_made_from", made, from, used, ends),
+            None => t!("account_view.login_made", made, used, ends),
+        };
         words(said, 14.0, look::INK).into()
     }));
     if page.unfolded == Some(act) {
-        parts.push(caption("This logs you out of the game, signs out your browsers and your other launchers, and withdraws your apps."));
-        parts.push(does(page, act, "Sign out everywhere now"));
+        parts.push(caption(t!("account_view.this_logs_you_out_of_the")));
+        parts.push(does(page, act, t!("account_view.sign_out_everywhere_now")));
     }
     parts.extend(under(page, act));
-    section("Game logins", Some(unfolds(page, act, "Sign out everywhere")), parts)
+    section(
+        t!("account_view.game_logins"),
+        Some(unfolds(page, act, t!("account_view.sign_out_everywhere"))),
+        parts,
+    )
 }
 
 fn name<'a>(page: &'a Page, about: &'a About, in_game: bool) -> Part<'a> {
     let act = Act::Name;
     if let Some(at) = about.next_rename {
-        let said = format!("Other players see this name. You can change it again {}.", when(at));
-        return section("In-Game Name", None, vec![dated(at, said)]);
+        let said = t!("account_view.other_players_see_this_name_you", at = when(at));
+        return section(t!("account_view.in_game_name"), None, vec![dated(at, said)]);
     }
-    let mut parts = vec![caption(
-        "Other players see this name. After a change you wait 30 days for the next, and nobody else gets the old name in that time.",
-    )];
+    let mut parts = vec![caption(t!("account_view.other_players_see_this_name_after"))];
     if page.unfolded == Some(act) {
-        let hint = "3 to 19 letters, digits or underscores.";
-        parts.push(field(page, Field::Name, "New name".into(), hint, act));
+        let hint = t!("account_view.name_rule");
+        parts.push(field(page, Field::Name, t!("account_view.new_name").into(), hint, act));
         match &page.free {
             _ if page.wrong.is_some() => {}
-            Some(Free::Asking) => parts.push(caption("Looking whether it is free.")),
-            Some(Free::Yes) => parts.push(caption("That name is free.")),
+            Some(Free::Asking) => {
+                parts.push(caption(t!("account_view.looking_whether_it_is_free")))
+            }
+            Some(Free::Yes) => parts.push(caption(t!("account_view.that_name_is_free"))),
             Some(Free::No { why, others }) => {
                 parts.push(words(why.as_str(), 14.0, look::BAD).into());
                 if !others.is_empty() {
                     let others = others
                         .iter()
                         .map(|other| link(other.as_str(), send(Do::Take(other.clone()))));
-                    let free = row![caption("These are free:")].extend(others);
+                    let free = row![caption(t!("account_view.these_are_free"))].extend(others);
                     parts.push(free.spacing(14).align_y(Alignment::Center).wrap().into());
                 }
             }
             None => {}
         }
         if in_game {
-            parts.push(caption("This logs you out of the game."));
+            parts.push(caption(t!("account_view.this_logs_you_out")));
         }
-        parts.push(does(page, act, "Change the name"));
+        parts.push(does(page, act, t!("account_view.change_the_name")));
     }
     parts.extend(under(page, act));
-    section("In-Game Name", Some(unfolds(page, act, "Change name")), parts)
+    section(
+        t!("account_view.in_game_name"),
+        Some(unfolds(page, act, t!("account_view.change_name"))),
+        parts,
+    )
 }
 
 fn new_password(page: &Page) -> Part<'_> {
     let act = Act::Password;
     let mut parts = Vec::new();
     if page.unfolded == Some(act) {
-        parts.push(field(page, Field::Password, "Password now".into(), "", act));
-        parts.push(field(page, Field::New, "New password".into(), NEW_PASSWORD, act));
-        parts.push(field(page, Field::Again, "New password again".into(), "", act));
-        parts.push(caption("This logs you out of the game, signs out your browsers and your other launchers, and withdraws your apps."));
-        parts.push(does(page, act, "Change the password"));
+        parts.push(field(page, Field::Password, t!("account_view.password_now").into(), "", act));
+        parts.push(field(
+            page,
+            Field::New,
+            t!("account_view.new_password").into(),
+            t!("account_view.password_rule"),
+            act,
+        ));
+        parts.push(field(
+            page,
+            Field::Again,
+            t!("account_view.new_password_again").into(),
+            "",
+            act,
+        ));
+        parts.push(caption(t!("account_view.this_logs_you_out_of_the")));
+        parts.push(does(page, act, t!("account_view.change_the_password")));
     } else {
-        parts.push(caption("You type it here, on the website and in the game's login window."));
+        parts.push(caption(t!("account_view.you_type_it_here_on_the")));
     }
     parts.extend(under(page, act));
-    section("Password", Some(unfolds(page, act, "Change password")), parts)
+    section(
+        t!("account_view.password"),
+        Some(unfolds(page, act, t!("account_view.change_password"))),
+        parts,
+    )
 }
 
 fn two_factor<'a>(page: &'a Page, about: &'a About) -> Part<'a> {
     let mut parts = Vec::new();
     match &about.two_factor {
-        None => parts.push(caption(
-            "With 2FA, signing in asks for a code after your password, so that nobody gets in with your password alone.",
-        )),
+        None => parts.push(caption(t!("account_view.about_2fa"))),
         Some(set) => {
             let from = match &about.email {
-                _ if set.from == "app" => "your authenticator app".to_owned(),
-                Some(email) => format!("mails to {email}"),
-                None => "mails to you".to_owned(),
+                _ if set.from == "app" => t!("account_view.from_your_app").to_owned(),
+                Some(email) => t!("account_view.from_mails_to", email),
+                None => t!("account_view.from_mails_to_you").to_owned(),
             };
             let left = match set.recovery {
-                0 => "no recovery codes left".to_owned(),
-                1 => "1 recovery code left".to_owned(),
-                n => format!("{n} recovery codes left"),
+                0 => t!("account_view.no_recovery_codes_left").to_owned(),
+                count => many!(count, "account_view.recovery_codes_left", count),
             };
-            let said = format!("2FA is on. Your codes come from {from}, and you have {left}.");
+            let said = t!("account_view.about_2fa_on", from, left);
             parts.push(words(said, 14.0, look::INK).into());
         }
     }
@@ -374,52 +420,53 @@ fn two_factor<'a>(page: &'a Page, about: &'a About) -> Part<'a> {
         parts.push(proof(page, begun));
     }
     let start = match (&page.setting_up, &about.two_factor) {
-        (Some(_), _) => "Start again",
-        (None, Some(_)) => "Change where codes come from",
-        (None, None) => "Set up 2FA",
+        (Some(_), _) => t!("account_view.start_again"),
+        (None, Some(_)) => t!("account_view.change_where_codes_come_from"),
+        (None, None) => t!("account_view.set_up_2fa"),
     };
     let mut buttons = row![unfolds(page, Act::SetUp, start)];
     if about.two_factor.is_some() {
         buttons = buttons
-            .push(unfolds(page, Act::Recovery, "Get new recovery codes"))
-            .push(unfolds(page, Act::TurnOff, "Turn off 2FA"));
+            .push(unfolds(page, Act::Recovery, t!("account_view.get_new_recovery_codes")))
+            .push(unfolds(page, Act::TurnOff, t!("account_view.turn_off_2fa")));
     }
     parts.push(buttons.spacing(10).wrap().into());
     match page.unfolded {
         Some(Act::SetUp) => {
             if let Some(email) = about.email.as_ref().filter(|_| about.mails) {
                 let ways = row![
-                    tab("An authenticator app", !page.by_mail, send(Do::ByMail(false))),
-                    tab(format!("Mails to {email}"), page.by_mail, send(Do::ByMail(true))),
+                    tab(
+                        t!("account_view.an_authenticator_app"),
+                        !page.by_mail,
+                        send(Do::ByMail(false))
+                    ),
+                    tab(t!("account_view.mails_to", email), page.by_mail, send(Do::ByMail(true))),
                 ];
-                parts.push(caption("Get your codes from"));
+                parts.push(caption(t!("account_view.get_your_codes_from")));
                 parts.push(ways.spacing(6).wrap().into());
             } else {
-                parts
-                    .push(caption("Your codes will come from an authenticator app on your phone."));
+                parts.push(caption(t!("account_view.your_codes_will_come_from_an")));
             }
             parts.push(password(page, Act::SetUp));
-            parts.push(caption(
-                "Turning it on signs out your browsers, your other launchers and your apps.",
-            ));
-            parts.push(does(page, Act::SetUp, "Go on"));
+            parts.push(caption(t!("account_view.turning_it_on_signs_out_your")));
+            parts.push(does(page, Act::SetUp, t!("account_view.go_on")));
         }
         Some(Act::Recovery) => {
-            parts.push(caption("The recovery codes you have stop working."));
+            parts.push(caption(t!("account_view.the_recovery_codes_you_have_stop")));
             parts.push(password(page, Act::Recovery));
-            parts.push(does(page, Act::Recovery, "Get the new codes"));
+            parts.push(does(page, Act::Recovery, t!("account_view.get_the_new_codes")));
         }
         Some(Act::TurnOff) => {
-            parts.push(caption("Your password alone signs you in then."));
+            parts.push(caption(t!("account_view.your_password_alone_signs_you_in")));
             parts.push(password(page, Act::TurnOff));
-            parts.push(does(page, Act::TurnOff, "Turn it off"));
+            parts.push(does(page, Act::TurnOff, t!("account_view.turn_it_off")));
         }
         _ => {}
     }
     for act in [Act::SetUp, Act::Recovery, Act::TurnOff] {
         parts.extend(under(page, act));
     }
-    section("Two-factor sign-in (2FA)", None, parts)
+    section(t!("account_view.two_factor_sign_in_2fa"), None, parts)
 }
 
 /// The step that proves a second step: the code for the app to scan, or word of the mail.
@@ -427,24 +474,25 @@ fn proof<'a>(page: &'a Page, begun: &'a SettingUp) -> Part<'a> {
     let act = Act::TurnOn;
     let mut side = column![].spacing(10).width(Length::Fill);
     if let Some(to) = &begun.to {
-        let said = format!("A code is on its way to {to}. Type it here.");
+        let said = t!("account_view.a_code_is_on_its_way", to);
         side = side.push(words(said, 14.0, look::INK));
     }
     if let Some(key) = &begun.key {
         let said = if begun.picture.is_some() {
-            "Scan this with your authenticator app, or type this key into it, then type the code it shows."
+            t!("account_view.scan_this_with_your_authenticator_app")
         } else {
-            "Type this key into your authenticator app, then type the code it shows."
+            t!("account_view.type_this_key_into_your_authenticator")
         };
-        let copy = if page.copied { "Copied" } else { "Copy the key" };
+        let copy =
+            if page.copied { t!("account_view.copied") } else { t!("account_view.copy_the_key") };
         side = side
             .push(words(said, 14.0, look::INK))
             .push(strong(key.as_str(), 16.0))
             .push(link(copy, send(Do::CopyKey)));
     }
     let side = side
-        .push(field(page, Field::SetUp, "Code".into(), "", act))
-        .push(does(page, act, "Turn on 2FA"))
+        .push(field(page, Field::SetUp, t!("account_view.code").into(), "", act))
+        .push(does(page, act, t!("account_view.turn_on_2fa")))
         .push(under(page, act));
     let picture = begun.picture.as_ref().map(|(picture, dots)| {
         let wide = Length::Fixed(*dots as f32 * 4.0);
@@ -457,37 +505,47 @@ fn email<'a>(page: &'a Page, about: &'a About) -> Part<'a> {
     let act = Act::Email;
     let mut parts = vec![match &about.email {
         Some(email) => {
-            let said = format!("Your address is {email}. Only the admin sees it.");
+            let said = t!("account_view.your_address_is_only_the_admin", email);
             words(said, 14.0, look::INK).into()
         }
-        None => caption("Your account has no address yet. Only the admin will see it."),
+        None => caption(t!("account_view.your_account_has_no_address_yet")),
     }];
     if let Some(to) = &about.proving {
-        let said = format!("A code is on its way to {to}. Type it here to use that address.");
+        let said = t!("account_view.a_code_to_the_new_address", to);
         parts.push(words(said, 14.0, look::INK).into());
-        let hint = "6 digits. It works for 15 minutes.";
-        parts.push(field(page, Field::Proof, "Code".into(), hint, Act::Prove));
-        parts.push(does(page, Act::Prove, "Use this address"));
+        let hint = t!("account_view.digits_for_15_minutes");
+        parts.push(field(page, Field::Proof, t!("account_view.code").into(), hint, Act::Prove));
+        parts.push(does(page, Act::Prove, t!("account_view.use_this_address")));
         parts.extend(under(page, Act::Prove));
     }
     if page.unfolded == Some(act) {
-        let hint = "We mail a code there to check that it is yours.";
-        parts.push(field(page, Field::Email, "New address".into(), hint, act));
+        let hint = t!("account_view.we_mail_a_code_there_to");
+        parts.push(field(page, Field::Email, t!("account_view.new_address").into(), hint, act));
         parts.push(password(page, act));
-        parts.push(does(page, act, "Mail me a code"));
+        parts.push(does(page, act, t!("account_view.mail_me_a_code")));
     }
     parts.extend(under(page, act));
-    let label = if about.email.is_some() { "Change address" } else { "Add an address" };
-    section("Email", about.mails.then(|| unfolds(page, act, label)), parts)
+    let label = if about.email.is_some() {
+        t!("account_view.change_address")
+    } else {
+        t!("account_view.add_an_address")
+    };
+    section(t!("account_view.email"), about.mails.then(|| unfolds(page, act, label)), parts)
 }
 
 /// What others see of the player outside the game.
 fn privacy(page: &Page, public: bool, off: bool) -> Part<'_> {
     let (profile, boards) = (Act::Profile(!public), Act::OffBoards(!off));
-    let shown =
-        if public { "Anyone may see your profile." } else { "Nobody else sees your profile." };
-    let listed =
-        if off { "Public leaderboards leave you off." } else { "Public leaderboards show you." };
+    let shown = if public {
+        t!("account_view.anyone_may_see_your_profile")
+    } else {
+        t!("account_view.nobody_else_sees_your_profile")
+    };
+    let listed = if off {
+        t!("account_view.public_leaderboards_leave_you_off")
+    } else {
+        t!("account_view.public_leaderboards_show_you")
+    };
     let line = |id, said, act, label| {
         row![
             container(caption(said)).width(Length::Fill),
@@ -498,106 +556,113 @@ fn privacy(page: &Page, public: bool, off: bool) -> Part<'_> {
         .into()
     };
     let mut parts = vec![
-        caption(
-            "Your profile is your In-Game Name, account number, classes, mastery, power rank and club. The leaderboards in the game always have you.",
-        ),
+        caption(t!("account_view.your_profile_is_your_in_game")),
         line(
             "account-profile",
             shown,
             profile,
-            if public { "Hide it" } else { "Show it to anyone" },
+            if public { t!("account_view.hide_it") } else { t!("account_view.show_it_to_anyone") },
         ),
-        line("account-boards", listed, boards, if off { "Put me on them" } else { "Leave me off" }),
+        line(
+            "account-boards",
+            listed,
+            boards,
+            if off { t!("account_view.put_me_on_them") } else { t!("account_view.leave_me_off") },
+        ),
     ];
     parts.extend(under(page, profile));
     parts.extend(under(page, boards));
-    section("Privacy", None, parts)
+    section(t!("account_view.privacy"), None, parts)
 }
 
 fn apps<'a>(page: &'a Page, about: &'a About) -> Part<'a> {
     let mut parts = vec![caption(if about.apps.is_empty() {
-        "No app may read your data."
+        t!("account_view.no_app_may_read_your_data")
     } else {
-        "You let these apps read your data."
+        t!("account_view.you_let_these_apps_read_your")
     })];
     parts.extend(about.apps.iter().map(|grant| app_row(page, grant)));
-    section("Apps", None, parts)
+    section(t!("account_view.apps"), None, parts)
 }
 
 fn app_row<'a>(page: &'a Page, grant: &'a Grant) -> Part<'a> {
     let act = Act::Withdraw(grant.app);
     let used = match grant.last_used {
-        Some(at) => format!("last used {}", when(at)),
-        None => "not used yet".to_owned(),
+        Some(at) => t!("account_view.last_used", at = when(at)),
+        None => t!("account_view.not_used_yet").to_owned(),
     };
-    let said = format!("Allowed {}, {used}.", when(grant.allowed));
+    let said = t!("account_view.allowed", allowed = when(grant.allowed), used);
     let about = column![
         strong(grant.name.as_str(), 15.0),
-        words(format!("May see: {}", grant.sees.join("; ")), 13.0, look::INK_2),
+        words(t!("account_view.may_see", sees = grant.sees.join("; ")), 13.0, look::INK_2),
         words(said, 13.0, look::INK_2),
     ];
-    let head = row![about.width(Length::Fill), unfolds(page, act, "Withdraw")];
+    let head = row![about.width(Length::Fill), unfolds(page, act, t!("account_view.withdraw"))];
     let sure = (page.unfolded == Some(act)).then(|| {
-        let said = caption("A withdrawn app can read nothing more.");
-        row![said, does(page, act, "Withdraw it")].spacing(16).align_y(Alignment::Center)
+        let said = caption(t!("account_view.a_withdrawn_app_can_read_nothing"));
+        row![said, does(page, act, t!("account_view.withdraw_it"))]
+            .spacing(16)
+            .align_y(Alignment::Center)
     });
     let head = head.spacing(16).align_y(Alignment::Center);
     column![head].push(sure).push(under(page, act)).spacing(8).into()
 }
 
 fn data(page: &Page) -> Part<'_> {
-    let about = "Save your characters, items, currency, clubs and logins as a JSON file, without friends, trades and moderation records.";
+    let about = t!("account_view.save_your_characters_items_currency_clubs");
     let mut parts = vec![caption(about)];
     parts.extend(under(page, Act::Data));
-    section("Your data", Some(does(page, Act::Data, "Save my data")), parts)
+    section(
+        t!("account_view.your_data"),
+        Some(does(page, Act::Data, t!("account_view.save_my_data"))),
+        parts,
+    )
 }
 
 fn delete<'a>(page: &'a Page, about: &'a About) -> Part<'a> {
     let act = Act::Delete;
-    let title = "Delete account";
+    let title = t!("account_view.delete_account");
     if let Some(at) = about.deleted_at {
-        let said = format!(
-            "Your account will be deleted {}, once you are out of the game. Until then it works as before.",
-            when(at)
-        );
+        let said = t!("account_view.your_account_will_be_deleted_once", at = when(at));
         let press = page.may(Act::Keep).then_some(send(Do::Do(Act::Keep)));
-        let keep = plain_as(act.id(), "Keep my account", press);
+        let keep = plain_as(act.id(), t!("account_view.keep_my_account"), press);
         return section(title, Some(keep), vec![dated(at, said)]);
     }
     if !about.restrictions.is_empty() {
-        let said = "Your characters, items and login are erased for good. You can delete it once your restrictions end.";
+        let said = t!("account_view.your_characters_items_and_login_are");
         return section(title, None, vec![caption(said)]);
     }
-    let mut parts = vec![caption(
-        "Your characters, items and login are erased for good, 7 days after you ask. You can change your mind until then.",
-    )];
+    let mut parts = vec![caption(t!("account_view.erased_after_7_days"))];
     if page.unfolded == Some(act) {
         parts.push(password(page, act));
         if let Some(from) = page.deletes_with() {
-            let hint = "From your authenticator app, or a recovery code.";
-            let hint = if from == "email" { "From your mail, or a recovery code." } else { hint };
-            let code = field(page, Field::Code, "Code".into(), hint, act);
-            let mail = (from == "email").then(|| does(page, Act::DeleteCode, "Mail me a code"));
+            let hint = t!("account_view.from_your_authenticator_app_or_a");
+            let hint = if from == "email" {
+                t!("account_view.from_your_mail_or_a_recovery")
+            } else {
+                hint
+            };
+            let code = field(page, Field::Code, t!("account_view.code").into(), hint, act);
+            let mail = (from == "email")
+                .then(|| does(page, Act::DeleteCode, t!("account_view.mail_me_a_code")));
             parts.push(code);
             parts.extend(mail);
             parts.extend(under(page, Act::DeleteCode));
         }
-        let confirm = format!("Type {} to confirm", about.called);
+        let confirm = t!("account_view.type_to_confirm", called = about.called);
         parts.push(field(page, Field::Confirm, confirm, "", act));
-        parts.push(caption(
-            "Currency, trade and club records stay under your account number, without your name.",
-        ));
-        parts.push(does(page, act, "Delete my account"));
+        parts.push(caption(t!("account_view.currency_trade_and_club_records_stay")));
+        parts.push(does(page, act, t!("account_view.delete_my_account")));
     }
     parts.extend(under(page, act));
-    section(title, Some(unfolds(page, act, "Delete this account")), parts)
+    section(title, Some(unfolds(page, act, t!("account_view.delete_this_account"))), parts)
 }
 
 fn foot<'a>(info: &ServerInfo, about: &'a About) -> Part<'a> {
     let site = info.login.trim_end_matches('/');
     let pages = about.pages.iter().filter(|page| page.path.starts_with('/'));
     let pages = pages.map(|page| link(&page.title, Message::Open(format!("{site}{}", page.path))));
-    let site = link("Open the website", Message::Open(account::website(info)));
+    let site = link(t!("account_view.open_the_website"), Message::Open(account::website(info)));
     row![site].extend(pages).spacing(18).wrap().into()
 }
 
@@ -606,7 +671,7 @@ fn dated<'a>(at: i64, said: String) -> Part<'a> {
     let said = words(said, 15.0, look::INK).into();
     let day = chrono::DateTime::from_timestamp(at, 0).map(|day| day.with_timezone(&chrono::Local));
     match day {
-        Some(day) => hint(said, day.format("%-d %B %Y, %H:%M").to_string()),
+        Some(day) => hint(said, day.format(t!("account_view.date")).to_string()),
         None => said,
     }
 }
@@ -618,9 +683,9 @@ fn when(at: i64) -> String {
 
 fn beside(at: i64, now: i64) -> String {
     match at - now {
-        1.. => format!("in {}", span(at - now)),
-        -59..=0 => "just now".to_owned(),
-        _ => format!("{} ago", span(now - at)),
+        1.. => t!("account_view.in_time", span = span(at - now)),
+        -59..=0 => t!("account_view.just_now").to_owned(),
+        _ => t!("account_view.ago", span = span(now - at)),
     }
 }
 
@@ -628,15 +693,19 @@ fn beside(at: i64, now: i64) -> String {
 fn span(seconds: i64) -> String {
     const HOUR: i64 = 60;
     const DAY: i64 = 24 * HOUR;
-    let units =
-        [(365 * DAY, "year"), (30 * DAY, "month"), (DAY, "day"), (HOUR, "hour"), (1, "minute")];
     let minutes = seconds / 60;
-    let Some((size, unit)) = units.into_iter().find(|&(size, _)| minutes >= size) else {
-        return "less than a minute".to_owned();
+    let units = [365 * DAY, 30 * DAY, DAY, HOUR, 1];
+    let Some(size) = units.into_iter().find(|size| minutes >= *size) else {
+        return t!("account_view.less_than_a_minute").to_owned();
     };
     let count = (minutes + size / 2) / size;
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {unit}{plural}")
+    match size {
+        1 => many!(count, "account_view.minutes", count),
+        HOUR => many!(count, "account_view.hours", count),
+        DAY => many!(count, "account_view.days", count),
+        size if size == 30 * DAY => many!(count, "account_view.months", count),
+        _ => many!(count, "account_view.years", count),
+    }
 }
 
 /// `n` with its thousands apart.
@@ -654,7 +723,7 @@ fn grouped(n: i64) -> String {
 
 /// The tab itself, once the server has answered.
 pub fn heading(app: &Launcher) -> Option<Part<'_>> {
-    app.info.as_ref().map(|_| tab("Account", app.account.open, send(Do::Show)))
+    app.info.as_ref().map(|_| tab(t!("account_view.account"), app.account.open, send(Do::Show)))
 }
 
 #[cfg(test)]

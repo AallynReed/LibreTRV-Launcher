@@ -2,6 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
+use iced::widget::text::Wrapping;
 use iced::widget::{
     Column, button, center, checkbox, column, container, image, mouse_area, opaque, progress_bar,
     row, scrollable, space, stack, text_input, tooltip,
@@ -16,6 +17,7 @@ use crate::mods_view;
 use crate::scene::scene;
 use crate::seasons::{self, Pick};
 use crate::settings::{Shade, TextSize};
+use crate::texts;
 use crate::{VERSION, account_view, shots};
 
 pub type Part<'a> = Element<'a, Message>;
@@ -41,9 +43,9 @@ pub fn view(app: &Launcher) -> Part<'_> {
     } else {
         let sides = row![
             container(sign_in(app)).width(Length::Fill),
-            container(game(app)).width(Length::Fixed(360.0)),
+            container(game(app)).width(Length::Fixed(330.0)),
         ];
-        sides.spacing(40).into()
+        sides.spacing(30).into()
     };
     let notice = app.info.as_ref().and_then(|info| info.notice.as_deref());
     let strip = || {
@@ -102,7 +104,7 @@ pub fn plain<'a>(
     press: Option<Message>,
 ) -> Part<'a> {
     let on = press.is_some();
-    let button = button(iced::widget::text(label).size(15))
+    let button = button(look::label(label).size(15))
         .padding([8, 16])
         .style(look::plain_button)
         .on_press_maybe(press);
@@ -111,7 +113,7 @@ pub fn plain<'a>(
 
 /// [`plain`] that the keyboard stays on while it cannot be pressed for a moment.
 pub fn steady<'a>(label: &'a str, press: Option<Message>) -> Part<'a> {
-    let button = button(iced::widget::text(label).size(15))
+    let button = button(look::label(label).size(15))
         .padding([8, 16])
         .style(look::plain_button)
         .on_press_maybe(press);
@@ -121,7 +123,7 @@ pub fn steady<'a>(label: &'a str, press: Option<Message>) -> Part<'a> {
 /// [`plain`] that the keyboard is sent to by its `id`.
 pub fn plain_as(id: String, label: &str, press: Option<Message>) -> Part<'_> {
     let on = press.is_some();
-    let button = button(iced::widget::text(label).size(15))
+    let button = button(look::label(label).size(15))
         .padding([8, 16])
         .style(look::plain_button)
         .on_press_maybe(press);
@@ -133,9 +135,12 @@ pub const EYE_SHUT: &str = "\u{ed1a}";
 
 /// The eye that shows a login name, or hides it again. Tab passes it by unless `tab`.
 pub fn eye<'a>(shut: bool, press: Message, tab: bool) -> Part<'a> {
-    let (icon, does) =
-        if shut { (EYE, "Show the login name") } else { (EYE_SHUT, "Hide the login name") };
-    let icon = iced::widget::text(icon).size(16).font(iced::Font::with_name("Segoe MDL2 Assets"));
+    let (icon, does) = if shut {
+        (EYE, t!("view.show_the_login_name"))
+    } else {
+        (EYE_SHUT, t!("view.hide_the_login_name"))
+    };
+    let icon = look::label(icon).size(16).font(iced::Font::with_name("Segoe MDL2 Assets"));
     let eye = button(icon).padding([8, 6]).style(look::link).on_press(press);
     hint(reach(eye, tab), does)
 }
@@ -151,7 +156,7 @@ pub fn tab<'a>(
     shown: bool,
     press: impl Into<Option<Message>>,
 ) -> Part<'a> {
-    let button = button(iced::widget::text(label).size(15))
+    let button = button(look::label(label).size(15))
         .padding([7, 16])
         .style(look::tab(shown))
         .on_press_maybe(press.into());
@@ -159,10 +164,8 @@ pub fn tab<'a>(
 }
 
 pub fn link(label: &str, press: Message) -> Part<'_> {
-    let button = button(iced::widget::text(label).size(15))
-        .padding([8, 0])
-        .style(look::link)
-        .on_press(press);
+    let button =
+        button(look::label(label).size(15)).padding([8, 0]).style(look::link).on_press(press);
     reach(button, true)
 }
 
@@ -174,14 +177,15 @@ fn address(app: &Launcher) -> Part<'_> {
         .padding([9, 12])
         .size(15)
         .style(look::field)
+        .font(look::font())
         .width(Length::Fixed(360.0));
     column![
-        strong("Which server?", 20.0),
-        words("Type the address that the server's admin gave you.", 15.0, look::INK_2),
-        row![field, plain("Connect", Some(Message::Connect))].spacing(10),
+        strong(t!("view.which_server"), 20.0),
+        words(t!("view.type_the_address_that_the_servers"), 15.0, look::INK_2),
+        row![field, plain(t!("view.connect"), Some(Message::Connect))].spacing(10),
     ]
     .push(trouble(app, Place::Server))
-    .push(app.adding_server.then(|| link("Back", Message::AddServer(false))))
+    .push(app.adding_server.then(|| link(t!("view.back"), Message::AddServer(false))))
     .spacing(10)
     .into()
 }
@@ -195,30 +199,33 @@ fn accounts(app: &Launcher) -> Part<'_> {
     let rows = names.into_iter().map(|name| {
         let plays = app.plays(name);
         let label = match () {
-            () if plays => "Playing",
-            () if app.resuming.as_deref() == Some(name) && app.checking_mods => "Checking",
-            () if app.resuming.as_deref() == Some(name) => "Signing in",
-            () => "Play",
+            () if plays => t!("view.playing"),
+            () if app.resuming.as_deref() == Some(name) && app.checking_mods => t!("view.checking"),
+            () if app.resuming.as_deref() == Some(name) => t!("view.signing_in"),
+            () => t!("view.play"),
         };
         let play = (ready && !plays).then(|| Message::Play(name.to_owned()));
         let revealed = app.revealed.contains(name);
         let login = revealed.then(|| words(name, 14.0, look::INK_2));
-        let names = row![strong(app.label(name), 16.0)]
+        let names = row![strong(app.label(name), 16.0).wrapping(Wrapping::None)]
             .push(login)
-            .push(eye(!revealed, Message::Reveal(name.to_owned()), true))
             .spacing(10)
             .align_y(Alignment::Center);
         let pick = several.then(|| {
             let press = |on| Message::Together(name.to_owned(), on);
-            let tick = checkbox(app.is_together(name)).on_toggle(press).style(look::check);
-            hint(reach(tick, true), "Start this one with the others that are ticked")
+            let tick = checkbox(app.is_together(name))
+                .on_toggle(press)
+                .style(look::check)
+                .font(look::font());
+            hint(reach(tick, true), t!("view.start_this_one_with_the_others"))
         });
         let whole = row![]
             .push(pick)
             .push(container(names).width(Length::Fill).clip(true))
-            .push(link("Sign out", Message::SignOut(name.to_owned())))
+            .push(eye(!revealed, Message::Reveal(name.to_owned()), true))
+            .push(link(t!("view.sign_out"), Message::SignOut(name.to_owned())))
             .push(container(plain(label, play)).align_right(Length::Fixed(104.0)));
-        container(whole.spacing(12).align_y(Alignment::Center))
+        container(whole.spacing(10).align_y(Alignment::Center))
             .padding([4, 14])
             .style(look::card)
             .into()
@@ -228,11 +235,12 @@ fn accounts(app: &Launcher) -> Part<'_> {
     let together = app.together().len();
     let together = (several && together > 1).then(|| {
         let press = ready.then_some(Message::PlayTogether);
-        plain(format!("Play {together} together"), press)
+        plain(t!("view.play_together", together), press)
     });
     let arrange = app.games.len() > 1;
-    let arrange = arrange.then(|| link("Arrange the windows", Message::Arrange));
-    let foot = row![link("Add an account", Message::AddAccount)].push(arrange).push(together);
+    let arrange = arrange.then(|| link(t!("view.arrange_the_windows"), Message::Arrange));
+    let foot =
+        row![link(t!("view.add_an_account"), Message::AddAccount)].push(arrange).push(together);
     column![list]
         .push(trouble(app, Place::SignIn))
         .push(foot.spacing(18).align_y(Alignment::Center))
@@ -254,33 +262,35 @@ fn sign_in(app: &Launcher) -> Part<'_> {
             .padding([8, 12])
             .size(15)
             .style(look::field)
+            .font(look::font())
             .width(Length::Fixed(320.0))
     };
-    let label = if app.signing_in { "Signing in" } else { "Sign in" };
+    let label = if app.signing_in { t!("view.signing_in") } else { t!("view.sign_in") };
     let press = (ready && app.typed_both()).then_some(Message::SignIn);
     let keep = checkbox(app.settings.keep)
-        .label("Keep me signed in")
+        .label(t!("view.keep_me_signed_in"))
         .on_toggle(Message::Keep)
         .size(18)
         .text_size(14)
-        .style(look::check);
+        .style(look::check)
+        .font(look::font());
     let mut buttons = row![plain(label, press)].spacing(18).align_y(Alignment::Center);
     if !app.accounts().is_empty() || app.asks_code.is_some() {
-        buttons = buttons.push(link("Back", Message::ShowAccounts));
+        buttons = buttons.push(link(t!("view.back"), Message::ShowAccounts));
     }
     if app.asks_code == Some(true) {
-        buttons = buttons.push(link("Send another code", Message::MailAgain));
+        buttons = buttons.push(link(t!("view.send_another_code"), Message::MailAgain));
     }
     let sign_up = app.info.as_ref().and_then(|info| info.sign_up.clone());
     if let Some(page) = sign_up.filter(|_| app.asks_code.is_none()) {
-        buttons = buttons.push(link("Create an account", Message::Open(page)));
+        buttons = buttons.push(link(t!("view.create_an_account"), Message::Open(page)));
     }
     if app.asks_code.is_some() {
         let code = field("code", &app.code, Message::CodeTyped);
         return column![
-            strong("One more step", 16.0),
+            strong(t!("view.one_more_step"), 16.0),
             words(app.code_ask.as_str(), 14.0, look::INK_2),
-            column![words("Code, or a recovery code", 13.0, look::INK_2), code].spacing(3),
+            column![words(t!("view.code_or_a_recovery_code"), 13.0, look::INK_2), code].spacing(3),
         ]
         .push(trouble(app, Place::SignIn))
         .push(buttons)
@@ -292,8 +302,8 @@ fn sign_in(app: &Launcher) -> Part<'_> {
     let name = row![name].push(shown).spacing(6).align_y(Alignment::Center);
     let password = field("password", &app.password, Message::PasswordTyped);
     let form: Column<Message> = column![
-        column![words("Login name (not your In-Game Name)", 13.0, look::INK_2), name].spacing(3),
-        column![words("Password", 13.0, look::INK_2), password].spacing(3),
+        column![words(t!("view.login_name_not_your_in_game"), 13.0, look::INK_2), name].spacing(3),
+        column![words(t!("view.password"), 13.0, look::INK_2), password].spacing(3),
     ];
     match trouble(app, Place::SignIn) {
         Some(why) => form.push(why).push(buttons),
@@ -306,54 +316,71 @@ fn sign_in(app: &Launcher) -> Part<'_> {
 /// The main button's words, whether it can be pressed, and the line under it.
 fn state(app: &Launcher) -> (&'static str, bool, String) {
     if app.asking {
-        return ("Play", false, "Asking the server.".into());
+        return (t!("view.play"), false, t!("view.asking_the_server").into());
     }
     if app.updating {
-        return ("Play", false, "Getting the launcher up to date.".into());
+        return (t!("view.play"), false, t!("view.getting_the_launcher_up_to_date").into());
     }
     if app.info.is_none() {
-        return ("Try again", true, String::new());
+        return (t!("view.try_again"), true, String::new());
     }
     match &app.files {
-        Files::Unknown => ("Check again", true, String::new()),
-        Files::Checking => ("Stop", true, "Checking the game's files.".into()),
+        Files::Unknown => (t!("view.check_again"), true, String::new()),
+        Files::Checking => (t!("view.stop"), true, t!("view.checking_the_games_files").into()),
         Files::Lacking(_, lacks) => {
             let size = look::size(lacks.bytes);
             if lacks.all {
-                return ("Install", true, format!("{size} to download."));
+                return (t!("view.install"), true, t!("view.to_download", size));
             }
-            let files = if lacks.files == 1 { "file" } else { "files" };
             if !app.games.is_empty() {
-                let words =
-                    "A new version of the game is out. Update it once you have closed the game.";
-                return ("Update", true, words.into());
+                let words = t!("view.a_new_version_of_the_game");
+                return (t!("view.update"), true, words.into());
             }
-            ("Update", true, format!("{} {files} to download, {size}.", lacks.files))
+            (
+                t!("view.update"),
+                true,
+                many!(lacks.files, "view.files_to_download", count = lacks.files, size),
+            )
         }
         Files::Moving => {
             let total = app.progress.total.load(Ordering::Relaxed);
             let done = look::size(app.progress.done.load(Ordering::Relaxed));
-            let so_far = format!(" {done} of {}.", look::size(total));
-            let so_far = if total > 0 { so_far } else { String::new() };
-            ("Stop", true, format!("Moving the game.{so_far}"))
+            let so_far = match total {
+                0 => t!("view.moving_the_game").to_owned(),
+                _ => t!("view.moving_so_far", done, total = look::size(total)),
+            };
+            (t!("view.stop"), true, so_far)
         }
         Files::Fetching => {
             let done = look::size(app.progress.done.load(Ordering::Relaxed));
             let total = look::size(app.progress.total.load(Ordering::Relaxed));
-            let rest = app.speed().map_or_else(String::new, |(speed, left)| {
-                format!(" {} a second, {} left.", look::size(speed), time(left))
-            });
-            ("Stop", true, format!("{done} of {total}.{rest}"))
+            let so_far = match app.speed() {
+                None => t!("view.so_far", done, total),
+                Some((speed, left)) => t!(
+                    "view.so_far_and_left",
+                    done,
+                    total,
+                    speed = look::size(speed),
+                    left = time(left)
+                ),
+            };
+            (t!("view.stop"), true, so_far)
         }
-        Files::Ready if app.checking_mods => ("Play", false, "Checking your mods.".into()),
-        Files::Ready if app.signing_in => ("Play", false, "Signing in.".into()),
-        Files::Ready if app.asks_name() => ("Play", app.typed_both(), "Sign in to play.".into()),
+        Files::Ready if app.checking_mods => {
+            (t!("view.play"), false, t!("view.checking_your_mods").into())
+        }
+        Files::Ready if app.signing_in => {
+            (t!("view.play"), false, t!("view.signing_in_now").into())
+        }
+        Files::Ready if app.asks_name() => {
+            (t!("view.play"), app.typed_both(), t!("view.sign_in_to_play").into())
+        }
         Files::Ready => match app.chosen() {
             Some(name) if app.plays(name) => {
-                ("Playing", false, format!("{} is in the game.", app.label(name)))
+                (t!("view.playing"), false, t!("view.in_the_game", name = app.label(name)))
             }
-            Some(name) => ("Play", true, format!("Ready, as {}.", app.label(name))),
-            None => ("Play", false, String::new()),
+            Some(name) => (t!("view.play"), true, t!("view.ready_as", name = app.label(name))),
+            None => (t!("view.play"), false, String::new()),
         },
     }
 }
@@ -361,9 +388,9 @@ fn state(app: &Launcher) -> (&'static str, bool, String) {
 /// `seconds` as a player reads them.
 fn time(seconds: u64) -> String {
     match seconds {
-        0..60 => format!("{seconds} s"),
-        60..3600 => format!("{} min", seconds.div_ceil(60)),
-        _ => format!("{} h {} min", seconds / 3600, seconds % 3600 / 60),
+        0..60 => t!("view.seconds", seconds),
+        60..3600 => t!("view.minutes", minutes = seconds.div_ceil(60)),
+        _ => t!("view.hours", hours = seconds / 3600, minutes = seconds % 3600 / 60),
     }
 }
 
@@ -371,8 +398,9 @@ fn time(seconds: u64) -> String {
 fn help<'a>(app: &Launcher) -> Option<Part<'a>> {
     let name = app.crashed.clone()?;
     let free = app.games.is_empty() && matches!(app.files, Files::Ready);
-    let check = free.then(|| link("Check the files", Message::CheckAll));
-    let bare = (!app.plays(&name)).then(|| link("Start without mods", Message::PlayBare(name)));
+    let check = free.then(|| link(t!("view.check_the_files"), Message::CheckAll));
+    let bare =
+        (!app.plays(&name)).then(|| link(t!("view.start_without_mods"), Message::PlayBare(name)));
     Some(row![].push(check).push(bare).spacing(18).into())
 }
 
@@ -398,7 +426,7 @@ fn game(app: &Launcher) -> Part<'_> {
         let name = file.rsplit('/').next().unwrap_or_default();
         side = side.push(words(look::short(name, 44), 13.0, look::INK_2));
     }
-    let foot = row![space::horizontal(), link("Settings", Message::OpenSettings)];
+    let foot = row![space::horizontal(), link(t!("view.settings"), Message::OpenSettings)];
     side.push(trouble(app, Place::Files))
         .push(help(app))
         .push(trouble(app, Place::Server))
@@ -409,20 +437,21 @@ fn game(app: &Launcher) -> Part<'_> {
 
 /// Whether the game goes along to the folder just chosen.
 fn move_question(asked: &Move) -> Part<'_> {
-    let to = words(format!("Chosen: {}", asked.to.display()), 15.0, look::INK);
+    let to = words(t!("view.chosen", folder = asked.to.display()), 15.0, look::INK);
     let (said, buttons) = match &asked.why {
         None => (
-            "Move the installed game there, or leave it and install the game again there?",
+            t!("view.move_the_installed_game_there_or"),
             row![
-                plain("Move the game", Some(Message::MoveTo(true))),
-                plain("Install again", Some(Message::MoveTo(false))),
+                plain(t!("view.move_the_game"), Some(Message::MoveTo(true))),
+                plain(t!("view.install_again"), Some(Message::MoveTo(false))),
             ],
         ),
-        Some(why) => {
-            (why.as_str(), row![plain("Use it without moving", Some(Message::MoveTo(false)))])
-        }
+        Some(why) => (
+            why.as_str(),
+            row![plain(t!("view.use_it_without_moving"), Some(Message::MoveTo(false)))],
+        ),
     };
-    let buttons = buttons.push(link("Cancel", Message::MoveEnd)).spacing(12);
+    let buttons = buttons.push(link(t!("view.cancel"), Message::MoveEnd)).spacing(12);
     column![to, words(said, 14.0, look::INK_2), buttons.align_y(Alignment::Center)]
         .spacing(8)
         .into()
@@ -439,70 +468,97 @@ fn choice<'a, T: Copy + PartialEq>(
     column![words(said, 13.0, look::INK_2), row(all).spacing(6).wrap()].spacing(4).into()
 }
 
+/// The languages by their own names, so that anyone finds theirs.
+fn languages(app: &Launcher) -> Part<'_> {
+    let now = app.settings.language;
+    let windows = tab(t!("view.as_windows"), now.is_none(), Message::Language(None));
+    let all = texts::ALL.into_iter().map(|one| {
+        let name = look::label(one.name()).size(15).font(iced::Font::with_name(one.font()));
+        let button = button(name).padding([7, 16]).style(look::tab(now == Some(one)));
+        reach(button.on_press(Message::Language(Some(one))), true)
+    });
+    let all = row![windows].extend(all).spacing(6).wrap();
+    column![words(t!("view.language"), 13.0, look::INK_2), all].spacing(4).into()
+}
+
 fn settings(app: &Launcher) -> Part<'_> {
     let free = !app.busy() && app.games.is_empty();
-    let choose = plain("Choose another folder", free.then_some(Message::ChooseFolder));
+    let choose = plain(t!("view.choose_another_folder"), free.then_some(Message::ChooseFolder));
     let check = free && app.info.is_some();
-    let check = plain("Check every file", check.then_some(Message::CheckAll));
+    let check = plain(t!("view.check_every_file"), check.then_some(Message::CheckAll));
     let caption = |text| words(text, 13.0, look::INK_2);
     let folder: Part = match &app.moving {
         Some(asked) => move_question(asked),
         None => row![choose, check].spacing(10).into(),
     };
-    let shades = [("As Windows", Shade::Windows), ("Dark", Shade::Dark), ("Light", Shade::Light)];
-    let sizes =
-        [("Normal", TextSize::Normal), ("Large", TextSize::Large), ("Larger", TextSize::Larger)];
+    let shades = [
+        (t!("view.as_windows"), Shade::Windows),
+        (t!("view.dark"), Shade::Dark),
+        (t!("view.light"), Shade::Light),
+    ];
+    let sizes = [
+        (t!("view.normal"), TextSize::Normal),
+        (t!("view.large"), TextSize::Large),
+        (t!("view.larger"), TextSize::Larger),
+    ];
     let mut parts = column![
-        column![caption("Game folder"), words(app.folder().display().to_string(), 15.0, look::INK)],
+        column![
+            caption(t!("view.game_folder")),
+            words(app.folder().display().to_string(), 15.0, look::INK)
+        ],
         folder,
     ]
     .push(trouble(app, Place::Files))
-    .push(choice("Colours", app.settings.shade, &shades, Message::Shade))
-    .push(choice("Text size", app.settings.text, &sizes, Message::Text));
-    let mut themes = vec![("Automatic", Pick::Automatic), ("None", Pick::Never)];
-    themes.extend(seasons::ALL.iter().map(|season| (season.label, Pick::One(season))));
-    parts = parts.push(choice("Theme", app.settings.theme, &themes, Message::Theme));
+    .push(choice(t!("view.colours"), app.settings.shade, &shades, Message::Shade))
+    .push(choice(t!("view.text_size"), app.settings.text, &sizes, Message::Text))
+    .push(languages(app));
+    let mut themes = vec![(t!("view.automatic"), Pick::Automatic), (t!("view.none"), Pick::Never)];
+    themes.extend(seasons::ALL.iter().map(|season| (season.label(), Pick::One(season))));
+    parts = parts.push(choice(t!("view.theme"), app.settings.theme, &themes, Message::Theme));
     let discord = app.info.as_ref().filter(|info| info.discord_app.is_some()).map(|info| {
         let tick = checkbox(app.settings.discord)
-            .label(format!("Show \"Playing on {}\" on Discord", look::short(&info.name, 40)))
+            .label(t!("view.show_playing_on_on_discord", name = look::short(&info.name, 40)))
             .on_toggle(Message::Discord)
             .size(18)
             .text_size(15)
-            .style(look::check);
+            .style(look::check)
+            .font(look::font());
         reach(tick, true)
     });
     parts = parts.push(discord);
     if let Some(server) = &app.server {
-        parts = parts.push(column![caption("Server"), words(server.as_str(), 15.0, look::INK)]);
+        parts = parts
+            .push(column![caption(t!("view.server")), words(server.as_str(), 15.0, look::INK)]);
         let switch = app.may_switch();
         let added = !app.settings.added.is_empty();
-        let add = plain("Add a server", switch.then_some(Message::AddServer(true)));
+        let add = plain(t!("view.add_a_server"), switch.then_some(Message::AddServer(true)));
         let leave = app.may_leave().then(|| {
-            let label = if added { "Remove this server" } else { "Use another server" };
+            let label =
+                if added { t!("view.remove_this_server") } else { t!("view.use_another_server") };
             let press = (free && switch).then_some(Message::LeaveServer);
             plain_as("leave".into(), label, press)
         });
         parts = parts.push(row![add].push(leave).spacing(10));
-        let told = "Removing a server signs out its accounts and leaves its game in its folder.";
+        let told = t!("view.removing_a_server_signs_out_its");
         parts = parts.push((added && app.may_leave()).then(|| caption(told)));
     }
     let said = if app.copied {
-        "The details are copied. Paste them where you ask for help."
+        t!("view.the_details_are_copied_paste_them")
     } else {
-        "Version, folder and last errors, without your login names, for a help request."
+        t!("view.version_folder_and_last_errors_without")
     };
     let foot = row![
-        plain("Copy details", Some(Message::CopyDetails)),
+        plain(t!("view.copy_details"), Some(Message::CopyDetails)),
         caption(said).width(Length::Fill),
-        plain("Close", Some(Message::CloseSettings)),
+        plain(t!("view.close"), Some(Message::CloseSettings)),
     ];
     // Room for the ring around the first and the last of them.
     let parts = parts.spacing(14).padding(iced::Padding::from([5, 5]).right(18));
     let card = column![
         row![
-            strong("Settings", 20.0),
+            strong(t!("view.settings"), 20.0),
             space::horizontal(),
-            words(format!("Version {VERSION}"), 13.0, look::INK_2),
+            words(t!("view.version", version = VERSION), 13.0, look::INK_2),
         ]
         .align_y(Alignment::Center),
         scrollable(parts).style(look::scroll).width(Length::Fill).height(Length::Fill),
@@ -513,7 +569,7 @@ fn settings(app: &Launcher) -> Part<'_> {
         .padding(24)
         .width(Length::Fixed(620.0))
         .height(Length::Fill)
-        .max_height(600)
+        .max_height(700)
         .style(look::dialog);
     let dim = |_: &iced::Theme| look::painted(Color { a: 0.65, ..Color::BLACK });
     let behind = center(opaque(card)).padding(24).style(dim);

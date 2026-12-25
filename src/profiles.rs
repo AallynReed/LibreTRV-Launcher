@@ -40,10 +40,11 @@ pub fn read(folder: &Path) -> Result<Vec<Profile>, String> {
     let file = file(folder);
     let bytes = match fs::read(&file) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        read => read.map_err(|error| format!("The profiles cannot be read: {error}."))?,
+        read => read.map_err(|error| t!("profiles.the_profiles_cannot_be_read", error))?,
     };
-    serde_json::from_slice(&bytes)
-        .map_err(|error| format!("The profiles in {} cannot be read: {error}.", file.display()))
+    serde_json::from_slice(&bytes).map_err(|error| {
+        t!("profiles.the_profiles_in_cannot_be_read", file = file.display(), error)
+    })
 }
 
 fn write(folder: &Path, profiles: &[Profile]) -> Result<(), String> {
@@ -54,19 +55,19 @@ fn write(folder: &Path, profiles: &[Profile]) -> Result<(), String> {
         fs::write(&part, serde_json::to_vec_pretty(profiles)?)?;
         fs::rename(part, file)
     };
-    write().map_err(|error: io::Error| format!("The profiles cannot be saved: {error}."))
+    write().map_err(|error: io::Error| t!("profiles.the_profiles_cannot_be_saved", error))
 }
 
 /// Keeps `mods` as `name`, in the place of a profile that had that name.
 pub fn save(folder: &Path, name: &str, mods: BTreeSet<String>) -> Result<Vec<Profile>, String> {
     let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() || name.chars().count() > LONGEST {
-        return Err(format!("A profile's name has 1 to {LONGEST} characters."));
+        return Err(t!("profiles.a_profiles_name_has_1_to", longest = LONGEST));
     }
     let mut profiles = read(folder)?;
     profiles.retain(|one| one.name.to_lowercase() != name.to_lowercase());
     if profiles.len() >= MOST {
-        return Err(format!("There can be {MOST} profiles. Delete one first."));
+        return Err(t!("profiles.there_can_be_profiles_delete_one", most = MOST));
     }
     profiles.push(Profile { name, mods });
     profiles.sort_by_key(|one| one.name.to_lowercase());

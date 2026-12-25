@@ -27,14 +27,14 @@ fn find(agent: &Agent, base: &str) -> Result<Option<Newest>, String> {
     let newest = files::launcher(agent, base).filter(|newest| newer(&newest.version, VERSION));
     match newest {
         Some(newest) if !signed(key, &newest) => {
-            Err(failed(&newest.version, "The update is not signed by the launcher's makers."))
+            Err(failed(&newest.version, t!("update.the_update_is_not_signed_by")))
         }
         newest => Ok(newest),
     }
 }
 
 fn failed(version: &str, why: &str) -> String {
-    format!("The launcher could not update to {version}. {why}")
+    t!("update.the_launcher_could_not_update_to", version, why)
 }
 
 /// The version of a newer launcher at `base`.
@@ -50,7 +50,7 @@ pub fn run(agent: &Agent, base: &str) -> Result<Option<PathBuf>, String> {
     let exe = std::env::current_exe().map_err(|error| failed(error.to_string()))?;
     let new = exe.with_extension(format!("new{}", std::process::id()));
     let done = files::one(agent, base, file, &new).and_then(|()| {
-        swap(&exe, &new).map_err(|error| format!("Its folder cannot be written: {error}."))
+        swap(&exe, &new).map_err(|error| t!("update.its_folder_cannot_be_written", error))
     });
     if done.is_err() {
         let _ = fs::remove_file(&new);

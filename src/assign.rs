@@ -63,12 +63,12 @@ pub fn is_pack(file: &Path) -> bool {
 /// Writes the mods inside `pack` to the folder `to`.
 fn unpack(pack: &Path, to: &Path) -> Result<Vec<PathBuf>, String> {
     let title = pack.file_name().unwrap_or_default().to_string_lossy();
-    let failed = |why: &dyn std::fmt::Display| format!("{title} cannot be read: {why}.");
+    let failed = |why: &dyn std::fmt::Display| t!("assign.cannot_be_read", title, why);
     let bytes = fs::read(pack).map_err(|error| failed(&error))?;
     let names = format::raw_file_names(&bytes).map_err(|error| failed(&error))?;
     let inside = TroveMod::read_tmod(pack, bytes, false).map_err(|error| failed(&error))?.files;
     if inside.is_empty() || inside.len() != names.len() {
-        return Err(failed(&"it has no mods inside"));
+        return Err(failed(&t!("assign.it_has_no_mods_inside")));
     }
     fs::create_dir_all(to).map_err(|error| failed(&error))?;
     let mut files = Vec::new();
@@ -76,7 +76,7 @@ fn unpack(pack: &Path, to: &Path) -> Result<Vec<PathBuf>, String> {
         let plain = inner.rsplit(['/', '\\']).next().unwrap_or_default();
         let fits = !plain.contains(|c: char| c.is_control() || r#":*?"<>|"#.contains(c));
         let Some(plain) = name(Path::new(plain)).filter(|_| fits) else {
-            return Err(failed(&format!("\"{inner}\" inside is not a mod")));
+            return Err(failed(&t!("assign.inside_is_not_a_mod", inner)));
         };
         let file = to.join(plain);
         let data = mod_file.data().map_err(|error| failed(&error))?;
@@ -130,10 +130,10 @@ fn mods_in(files: &[PathBuf], to: &Path) -> Result<Vec<PathBuf>, String> {
 
 fn give(job: &Job, files: &[PathBuf]) -> Result<(), String> {
     for file in files {
-        let name = name(file).ok_or("That is not a mod file.")?;
+        let name = name(file).ok_or(t!("assign.that_is_not_a_mod_file"))?;
         for place in &job.add {
             let mods = mods_of(&job.game, place);
-            put(file, &mods, &name).map_err(|why| format!("{name} was not added: {why}."))?;
+            put(file, &mods, &name).map_err(|why| t!("assign.was_not_added", name, why))?;
         }
         for place in &job.remove {
             let mods = mods_of(&job.game, place);
@@ -166,12 +166,12 @@ pub fn view<'a>(app: &'a Launcher, asked: &'a Assign) -> Part<'a> {
     let title = match asked.files.as_slice() {
         [one] => {
             let title = name(one).or_else(|| named(one)).unwrap_or_default();
-            format!("Who plays with {}?", look::short(&title, 50))
+            t!("assign.who_plays_with", title = look::short(&title, 50))
         }
         many if many.iter().any(|file| is_pack(file)) => {
-            format!("Who plays with the mods in these {} files?", many.len())
+            many!(many.len(), "assign.who_plays_with_files", count = many.len())
         }
-        many => format!("Who plays with these {} mods?", many.len()),
+        many => many!(many.len(), "assign.who_plays_with_mods", count = many.len()),
     };
     let ready = !asked.working;
     let tick = |label: String, place: Whose, on: bool, free: bool| -> Part<'a> {
@@ -180,11 +180,12 @@ pub fn view<'a>(app: &'a Launcher, asked: &'a Assign) -> Part<'a> {
             .on_toggle_maybe((ready && free).then_some(move |_| Message::AssignTo(place.clone())))
             .size(18)
             .text_size(15)
-            .style(look::check);
+            .style(look::check)
+            .font(look::font());
         reach(tick, ready && free)
     };
     let shared = asked.picked.contains(&None);
-    let mut places = vec![tick("Shared mods".into(), None, shared, true)];
+    let mut places = vec![tick(t!("assign.shared_mods").into(), None, shared, true)];
     for account in app.accounts() {
         let place = Some(account.to_owned());
         let own = app.has_own_mods(account);
@@ -193,28 +194,28 @@ pub fn view<'a>(app: &'a Launcher, asked: &'a Assign) -> Part<'a> {
         let label = if own {
             account
         } else if shared {
-            format!("{account}, through the shared mods")
+            t!("assign.through_the_shared_mods", account)
         } else if on {
-            format!("{account}, which gets mods of its own: a copy of the shared ones and this")
+            t!("assign.which_gets_mods_of_its_own", account)
         } else {
-            format!("{account}, which plays with the shared mods now")
+            t!("assign.which_plays_with_the_shared_mods", account)
         };
         places.push(tick(label, place, on, own || !shared));
     }
     let places = scrollable(Column::with_children(places).spacing(10)).style(look::scroll);
     let label = match (asked.working, asked.new) {
-        (true, _) => "Working",
-        (false, true) => "Add",
-        (false, false) => "Save",
+        (true, _) => t!("assign.working"),
+        (false, true) => t!("assign.add"),
+        (false, false) => t!("assign.save"),
     };
     let press = (ready && !asked.picked.is_empty()).then_some(Message::Assign);
     let trouble = app.mods.trouble.as_ref().map(|why| words(why.as_str(), 14.0, look::BAD));
     let none = asked
         .picked
         .is_empty()
-        .then(|| words("Tick at least one, or go back and remove the mod.", 14.0, look::INK_2));
+        .then(|| words(t!("assign.tick_at_least_one_or_go"), 14.0, look::INK_2));
     let buttons = row![plain(label, press)]
-        .push(ready.then(|| link("Back", Message::AssignEnd)))
+        .push(ready.then(|| link(t!("assign.back"), Message::AssignEnd)))
         .spacing(18)
         .align_y(Alignment::Center);
     let whole = column![strong(title, 18.0), places]

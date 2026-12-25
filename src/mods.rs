@@ -44,27 +44,27 @@ pub enum Page {
 impl Page {
     /// What the site sorts by, the first one unless another is picked: the words, and its name for
     /// them.
-    pub fn sorts(self) -> &'static [(&'static str, &'static str)] {
+    pub fn sorts(self) -> Vec<(&'static str, &'static str)> {
         match self {
-            Self::Mine => &[],
-            Self::Hub => &[
-                ("Popular", "popular"),
-                ("Downloads", "downloads"),
-                ("Updated", "recent"),
-                ("New", "new"),
-                ("Name", "title"),
+            Self::Mine => Vec::new(),
+            Self::Hub => vec![
+                (t!("mods.popular"), "popular"),
+                (t!("mods.downloads"), "downloads"),
+                (t!("mods.updated"), "recent"),
+                (t!("mods.new"), "new"),
+                (t!("mods.name"), "title"),
             ],
-            Self::Packs => &[
-                ("Downloads", "downloads"),
-                ("Updated", "recent"),
-                ("New", "new"),
-                ("Name", "title"),
+            Self::Packs => vec![
+                (t!("mods.downloads"), "downloads"),
+                (t!("mods.updated"), "recent"),
+                (t!("mods.new"), "new"),
+                (t!("mods.name"), "title"),
             ],
-            Self::Trovesaurus => &[
-                ("Popular", "hot"),
-                ("Downloads", "downloads_desc"),
-                ("Likes", "likes_desc"),
-                ("New", "date_desc"),
+            Self::Trovesaurus => vec![
+                (t!("mods.popular"), "hot"),
+                (t!("mods.downloads"), "downloads_desc"),
+                (t!("mods.likes"), "likes_desc"),
+                (t!("mods.new"), "date_desc"),
             ],
         }
     }
@@ -310,7 +310,7 @@ impl Mods {
             let off = turn(folder, &off, false);
             turn(folder, &on, true).and(off)?;
             let gone = gone.join(", ");
-            Ok((!gone.is_empty()).then(|| format!("Not in the game, so left out: {gone}.")))
+            Ok((!gone.is_empty()).then(|| t!("mods.not_in_the_game_so_left", gone)))
         })
     }
 
@@ -422,7 +422,7 @@ impl Mods {
         work(move || {
             // Without an answer the mods would stay as being worked on.
             let done = catch_unwind(AssertUnwindSafe(|| job(&folder)));
-            let done = done.unwrap_or_else(|_| Err("That stopped halfway.".into()));
+            let done = done.unwrap_or_else(|_| Err(t!("mods.that_stopped_halfway").into()));
             of(&folder, Message::Changed(key, done))
         })
     }
@@ -592,7 +592,7 @@ impl Mods {
                             let variant = Some(only.name.clone());
                             return self.update(Message::GetPack(id, variant));
                         }
-                        [] => self.trouble = Some("This modpack has no mods yet.".into()),
+                        [] => self.trouble = Some(t!("mods.this_modpack_has_no_mods_yet").into()),
                         _ => self.choosing = Some((id, found)),
                     },
                     Err(why) => self.trouble = Some(why),
@@ -629,13 +629,15 @@ impl Mods {
             }
             Message::Broken(broken, trouble) => {
                 let broken = broken.into_iter().map(|one| {
-                    let why =
-                        if one.why.is_empty() { String::new() } else { format!(" {}", one.why) };
-                    (one.file.display().to_string(), format!("Not allowed on this server.{why}"))
+                    let why = match one.why.as_str() {
+                        "" => t!("mods.not_allowed_on_this_server").to_owned(),
+                        why => t!("mods.not_allowed_on_this_server_why", why),
+                    };
+                    (one.file.display().to_string(), why)
                 });
                 self.broken = broken.collect();
                 if let Some(why) = trouble {
-                    self.trouble = Some(format!("Not every rule of the server was checked. {why}"));
+                    self.trouble = Some(t!("mods.not_every_rule_of_the_server", why));
                 }
             }
             Message::Profiles(Ok(profiles)) => self.profiles = profiles,
@@ -717,7 +719,7 @@ pub fn mine(folder: &Path) -> Result<Vec<Mine>, String> {
     told(&answer)?;
     let list = btt_core::paths::get_cache_root().join("installed_mods.json");
     let read = std::fs::read(list).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    let list: Value = read.ok_or("The list of mods cannot be read.")?;
+    let list: Value = read.ok_or(t!("mods.the_list_of_mods_cannot_be"))?;
     let mut mine: Vec<Mine> = items(&list["mods"])
         .iter()
         .map(|entry| Mine {
@@ -803,10 +805,14 @@ pub fn turn(folder: &Path, paths: &[String], on: bool) -> Result<(), String> {
 }
 
 fn turned(answer: &Value, on: bool) -> Result<(), String> {
-    let on = if on { "on" } else { "off" };
     let failed = items(&answer["failed"]).iter().map(|entry| {
         let name = assign::name(Path::new(&text(&entry["path"]))).unwrap_or_default();
-        format!("{name} could not be turned {on}: {}", text(&entry["error"]))
+        let why = text(&entry["error"]);
+        if on {
+            t!("mods.could_not_be_turned_on", name, why)
+        } else {
+            t!("mods.could_not_be_turned_off", name, why)
+        }
     });
     let failed: Vec<String> = failed.collect();
     if failed.is_empty() { Ok(()) } else { Err(failed.join(" ")) }
@@ -828,7 +834,7 @@ fn keeping(
         *next
     };
     let safe = folder.join(files::OWN).join(format!("locked-{number}"));
-    let failed = |error: std::io::Error| format!("The locked mods could not be kept: {error}.");
+    let failed = |error: std::io::Error| t!("mods.the_locked_mods_could_not_be", error);
     let _ = fs::remove_dir_all(&safe);
     fs::create_dir_all(&safe).map_err(failed)?;
     let kept = |number: usize| safe.join(number.to_string());
@@ -849,7 +855,7 @@ fn keeping(
     if stayed.is_empty() {
         return Ok(said);
     }
-    let stay = format!("Locked, so not changed: {}.", stayed.join(", "));
+    let stay = t!("mods.locked_so_not_changed", stayed = stayed.join(", "));
     Ok(Some(said.map_or_else(|| stay.clone(), |said| format!("{said} {stay}"))))
 }
 
@@ -857,7 +863,7 @@ fn keeping(
 pub fn moved(from: &Path, to: &Path) -> Result<(), String> {
     let file = btt_core::paths::get_app_data_dir().join("mod_locks.json");
     let Ok(bytes) = fs::read(&file) else { return Ok(()) };
-    let failed = |why: &dyn std::fmt::Display| format!("The locks of the mods are lost: {why}.");
+    let failed = |why: &dyn std::fmt::Display| t!("mods.the_locks_of_the_mods_are", why);
     let locks: Value = serde_json::from_slice(&bytes).map_err(|error| failed(&error))?;
     let locks = serde_json::to_vec_pretty(&moved_locks(locks, from, to));
     fs::write(file, locks.map_err(|error| failed(&error))?).map_err(|error| failed(&error))
@@ -981,18 +987,12 @@ fn pack(folder: &Path, id: &str, variant: &str) -> Result<Option<String>, String
 }
 
 fn pack_said(answer: &Value) -> String {
-    let count = |number, one: &str| match number {
-        1 => format!("1 {one}"),
-        many => format!("{many} {one}s"),
-    };
     let files = items(&answer["files"]).iter().filter_map(Value::as_str);
-    let added = count(files.filter(|file| file.ends_with(".tmod")).count() as i64, "mod");
-    match items(&answer["quarantined"]).len() as i64 {
-        0 => format!("{added} installed."),
-        moved => {
-            let copies = count(moved, "older copy").replace("copys", "copies");
-            format!("{added} installed. {copies} went to the folder mods\\disabled.")
-        }
+    let count = files.filter(|file| file.ends_with(".tmod")).count();
+    let added = many!(count, "mods.pack_installed", count);
+    match items(&answer["quarantined"]).len() {
+        0 => added,
+        count => added + " " + &many!(count, "mods.older_copies", count),
     }
 }
 
@@ -1023,7 +1023,7 @@ fn told(answer: &Value) -> Result<(), String> {
         return Ok(());
     }
     let why = text(&answer["error"]);
-    Err(if why.is_empty() { "That did not work.".into() } else { why })
+    Err(if why.is_empty() { t!("mods.that_did_not_work").into() } else { why })
 }
 
 /// [`told`], with nothing more to say when it worked.
@@ -1043,7 +1043,7 @@ fn call(name: &str, args: Vec<Value>) -> Value {
     match btt_core::call(name, args) {
         Some(Ok(answer)) => answer,
         Some(Err(why)) => failed(&why),
-        None => failed("The mod manager does not know how to do that."),
+        None => failed(t!("mods.the_mod_manager_does_not_know")),
     }
 }
 
@@ -1063,7 +1063,7 @@ fn asked(name: &str, args: Vec<Value>, reply: &str, key: &str) -> Value {
     waiting().insert(slot.clone(), say);
     let begun = call(name, args);
     let answer = if begun.is_null() {
-        hear.recv_timeout(ANSWER_WITHIN).unwrap_or_else(|_| failed("No answer came."))
+        hear.recv_timeout(ANSWER_WITHIN).unwrap_or_else(|_| failed(t!("mods.no_answer_came")))
     } else {
         begun
     };

@@ -47,7 +47,7 @@ pub fn settle() -> bool {
     if is_home() {
         let _ = fs::write(own.join(VERSION_FILE), VERSION);
         if let Err(error) = uninstall::list(&home) {
-            let why = format!("The launcher is not among Windows' installed apps: {error}.");
+            let why = t!("install.the_launcher_is_not_among_windows", error);
             log::Log::new(&own).error(&why, &[]);
         }
         return false;
@@ -91,7 +91,7 @@ pub fn shortcuts(home: &Path, places: &str) {
 /// Removes the shortcuts to `home`, and no other of the same name.
 pub fn remove_shortcuts(home: &Path, places: &str) -> Result<(), String> {
     each_shortcut(REMOVE, home, places)
-        .map_err(|why| format!("The shortcuts could not be removed: {why}"))
+        .map_err(|why| t!("install.the_shortcuts_could_not_be_removed", why))
 }
 
 fn each_shortcut(job: &str, home: &Path, places: &str) -> Result<(), String> {

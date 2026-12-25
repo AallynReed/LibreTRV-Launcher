@@ -1,5 +1,8 @@
 #![windows_subsystem = "windows"]
 
+#[macro_use]
+mod texts;
+
 mod account;
 mod account_view;
 mod apart;
@@ -34,6 +37,7 @@ pub const VERSION: &str = "2026.12.12a";
 
 fn main() -> iced::Result {
     log_panics();
+    texts::pick(settings::language(&settings::own_folder()));
     if uninstall::asked() {
         uninstall::run();
         return Ok(());

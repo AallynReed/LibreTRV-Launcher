@@ -28,8 +28,7 @@ pub fn folder(game: &Path, name: &str) -> PathBuf {
 /// with a copy of the shared mods.
 pub fn prepare(game: &Path, name: &str) -> Result<PathBuf, String> {
     let own = folder(game, name);
-    line_up(game, &own)
-        .map_err(|error| format!("The account's own mods could not be set up: {error}."))?;
+    line_up(game, &own).map_err(|error| t!("apart.the_accounts_own_mods_could_not", error))?;
     Ok(own)
 }
 
@@ -40,7 +39,7 @@ pub fn bare(game: &Path) -> Result<PathBuf, String> {
     let _ = fs::remove_dir_all(&mods);
     fs::create_dir_all(&mods)
         .and_then(|()| line_up(game, &own))
-        .map_err(|error| format!("The game could not be set up without mods: {error}."))?;
+        .map_err(|error| t!("apart.the_game_could_not_be_set", error))?;
     Ok(own)
 }
 

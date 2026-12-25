@@ -17,12 +17,12 @@ pub fn powershell(script: &str, given: &[(&str, &std::ffi::OsStr)]) -> Result<St
         .envs(given.iter().copied())
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|error| format!("Windows PowerShell did not start: {error}."))?;
+        .map_err(|error| t!("pc.windows_powershell_did_not_start", error))?;
     if answer.status.success() {
         return Ok(String::from_utf8_lossy(&answer.stdout).into_owned());
     }
     let why = String::from_utf8_lossy(&answer.stderr);
-    Err(why.lines().next().unwrap_or("PowerShell failed.").trim().to_owned())
+    Err(why.lines().next().unwrap_or(t!("pc.powershell_failed")).trim().to_owned())
 }
 
 /// Whether Windows shows apps in light colours.
@@ -69,7 +69,7 @@ fn screen(line: &str) -> Option<Rectangle> {
 /// Gives the first window of each of the programs `ids` its part of the first screen, and waits a
 /// minute for the ones that have none yet. Windows are only moved, never brought to the front.
 pub fn arrange(ids: &[u32]) -> Result<(), String> {
-    let screen = *screens()?.first().ok_or("Windows names no screen.")?;
+    let screen = *screens()?.first().ok_or(t!("pc.windows_names_no_screen"))?;
     let windows = ids.iter().zip(grid(ids.len(), screen));
     let places =
         windows.map(|(id, at)| format!("{id} {} {} {} {}", at.x, at.y, at.width, at.height));
