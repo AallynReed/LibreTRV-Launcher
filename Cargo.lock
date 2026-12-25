@@ -2038,6 +2038,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "ureq",
+ "winreg",
  "winresource",
  "zeroize",
 ]

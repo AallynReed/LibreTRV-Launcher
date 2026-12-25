@@ -9,6 +9,7 @@ use iced::widget::{Column, center, checkbox, column, row, scrollable};
 use iced::{Alignment, Length};
 
 use crate::app::{Launcher, Message};
+use crate::keys::reach;
 use crate::look::{self, strong, words};
 use crate::view::{Part, link, plain};
 use crate::{apart, mods};
@@ -174,13 +175,13 @@ pub fn view<'a>(app: &'a Launcher, asked: &'a Assign) -> Part<'a> {
     };
     let ready = !asked.working;
     let tick = |label: String, place: Whose, on: bool, free: bool| -> Part<'a> {
-        checkbox(on)
+        let tick = checkbox(on)
             .label(label)
             .on_toggle_maybe((ready && free).then_some(move |_| Message::AssignTo(place.clone())))
             .size(18)
             .text_size(15)
-            .style(look::check)
-            .into()
+            .style(look::check);
+        reach(tick, ready && free)
     };
     let shared = asked.picked.contains(&None);
     let mut places = vec![tick("Shared mods".into(), None, shared, true)];

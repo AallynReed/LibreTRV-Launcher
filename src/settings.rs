@@ -11,9 +11,13 @@ use crate::{files, server};
 /// The file beside the launcher that holds the server's address, handed out with it.
 pub const SERVER_FILE: &str = "server.txt";
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub shade: Shade,
+    pub text: TextSize,
+    /// Where the window was.
+    pub place: Option<Place>,
     /// The address typed at the first start, when there is no server file.
     pub server: Option<String>,
     pub folder: Option<PathBuf>,
@@ -28,6 +32,47 @@ pub struct Settings {
     /// The file was there and neither it nor the copy before it could be read.
     #[serde(skip)]
     pub damaged: bool,
+}
+
+/// Whether the window is dark or light.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shade {
+    Dark,
+    Light,
+    /// As Windows shows its apps.
+    #[default]
+    #[serde(other)]
+    Windows,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextSize {
+    Large,
+    Larger,
+    #[default]
+    #[serde(other)]
+    Normal,
+}
+
+impl TextSize {
+    /// How much larger the window draws everything.
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::Normal => 1.0,
+            Self::Large => 1.12,
+            Self::Larger => 1.25,
+        }
+    }
+}
+
+/// A window's place and size, in the units that Windows gives for text of the normal size.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub at: Option<(f32, f32)>,
+    pub size: (f32, f32),
+    pub maximized: bool,
 }
 
 const FILE: &str = "launcher.json";
@@ -53,6 +98,9 @@ impl Account {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            shade: Shade::default(),
+            text: TextSize::default(),
+            place: None,
             server: None,
             folder: None,
             name: String::new(),
@@ -224,8 +272,14 @@ mod tests {
         kept.set_shown("https://example.org", "someone", Some("Hero".into()));
         assert_eq!(kept.shown("https://example.org", "someone"), Some("Hero"));
         assert_eq!(kept.shown("https://other.example.org", "someone"), None);
+        kept.shade = Shade::Light;
+        kept.text = TextSize::Larger;
+        kept.place = Some(Place { at: Some((-20.5, 7.0)), size: (900.0, 600.0), maximized: false });
         kept.save(dir.path()).unwrap();
         assert!(Settings::load(dir.path()) == kept);
+        let newer: Settings =
+            serde_json::from_str(r#"{"shade": "sepia", "text": "huge"}"#).unwrap();
+        assert_eq!((newer.shade, newer.text), (Shade::Windows, TextSize::Normal));
         kept.save(dir.path()).unwrap();
         fs::write(dir.path().join(FILE), "{").unwrap();
         assert!(Settings::load(dir.path()) == kept, "the copy before");

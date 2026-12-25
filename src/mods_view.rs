@@ -7,6 +7,7 @@ use iced::{Alignment, ContentFit, Length};
 
 use crate::app::{Launcher, Message};
 use crate::assign;
+use crate::keys::reach;
 use crate::look::{self, strong, words};
 use crate::mods::{Found, Message as Do, Mine, Mods, Page};
 use crate::play;
@@ -162,7 +163,7 @@ fn my_row<'a>(mods: &'a Mods, entry: &'a Mine, accounts: bool) -> Part<'a> {
         buttons = buttons.push(plain("Remove", act(Do::Remove(entry.path.clone()))));
     }
     let ink = if entry.on { look::INK } else { look::INK_2 };
-    let name = strong(entry.name.as_str(), 16.0).color(ink);
+    let name = strong(entry.name.as_str(), 16.0).style(look::ink(ink));
     let name = row![name].push((!entry.on).then(|| words("Off", 13.0, look::INK_2))).spacing(10);
     line(entry.picture.as_ref(), column![name, under], buttons.into())
 }
@@ -221,11 +222,11 @@ fn found_row<'a>(mods: &'a Mods, entry: &'a Found) -> Part<'a> {
     let variants = variants.iter().map(|variant| {
         let get = Do::GetPack(entry.id.clone(), Some(variant.name.clone()));
         let label = iced::widget::text(format!("{}, {} mods", variant.label, variant.mods));
-        button(label.size(15))
+        let button = button(label.size(15))
             .padding([8, 16])
             .style(look::plain_button)
-            .on_press(Message::Mods(get))
-            .into()
+            .on_press(Message::Mods(get));
+        reach(button, true)
     });
     let choice = row![words("Which one?", 14.0, look::INK)].extend(variants).spacing(10);
     let choice = choice.align_y(Alignment::Center).wrap();
@@ -267,7 +268,7 @@ pub fn tabs(app: &Launcher) -> Part<'_> {
     let mods = tab("Mods", app.mods_open, Message::ShowMods(true));
     let news = (count > 0).then(|| {
         let updates = if count == 1 { "update" } else { "updates" };
-        words(format!("{count} {updates}"), 13.0, look::LAMP)
+        words(format!("{count} {updates}"), 13.0, look::MARK)
     });
     let tabs = row![tab("Play", !app.mods_open, Message::ShowMods(false)), mods];
     let newer = app.newer.as_ref().map(|version| {

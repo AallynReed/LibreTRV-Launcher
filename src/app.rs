@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{image::Handle, operation};
-use iced::{Size, Subscription, Task, Theme, window};
+use iced::{Point, Size, Subscription, Task, Theme, window};
 use ureq::Agent;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -20,8 +20,8 @@ use crate::log::{self, Log};
 use crate::mods::{self, Mods};
 use crate::play::{self, Game, Refused, SignedIn};
 use crate::server::{self, ServerInfo};
-use crate::settings::{self, Settings};
-use crate::{VERSION, apart, kept, look, moving, one, update, view};
+use crate::settings::{self, Settings, Shade, TextSize};
+use crate::{VERSION, apart, kept, keys, look, moving, one, pc, update, view};
 
 /// A sign-in is good for 12 hours on the server; the launcher asks again a little before.
 const SIGN_IN_LASTS: Duration = Duration::from_secs(11 * 3600);
@@ -33,20 +33,50 @@ const TOO_SOON: Duration = Duration::from_secs(20);
 const STALE: Duration = Duration::from_secs(5 * 60);
 
 pub fn run() -> iced::Result {
-    let window = window::Settings {
-        size: Size::new(1000.0, 640.0),
-        min_size: Some(Size::new(820.0, 580.0)),
-        icon: look::icon(),
-        ..window::Settings::default()
+    let settings = Settings::load(&settings::own_folder());
+    let window = first_window(&settings);
+    // Read once: a damaged file is put aside by the first look at it.
+    let settings = std::cell::Cell::new(Some(settings));
+    let boot = move || {
+        let settings = settings.take();
+        Launcher::boot(settings.unwrap_or_else(|| Settings::load(&settings::own_folder())))
     };
-    iced::application(Launcher::boot, Launcher::update, view::view)
+    iced::application(boot, Launcher::update, view::view)
         .title(Launcher::title)
-        .theme(|_: &Launcher| -> Theme { look::theme() })
+        .theme(|launcher: &Launcher| launcher.theme.clone())
+        .scale_factor(|launcher| launcher.settings.text.factor())
         .subscription(Launcher::subscription)
         .default_font(look::FONT)
         .window(window)
-        .centered()
         .run()
+}
+
+/// The window as it was left, or in the middle of the screen.
+fn first_window(settings: &Settings) -> window::Settings {
+    let factor = settings.text.factor();
+    let place = settings.place;
+    let (width, height) = place.map_or((1000.0, 640.0), |place| place.size);
+    let least = least_size(settings.text);
+    let size = Size::new(width.max(least.width), height.max(least.height));
+    let at = place.and_then(|place| place.at);
+    window::Settings {
+        // iced draws the size larger by the factor, and takes the rest as it is.
+        size: Size::new(size.width / factor, size.height / factor),
+        min_size: Some(least),
+        position: at.map_or(window::Position::Centered, |(x, y)| {
+            window::Position::Specific(Point::new(x, y))
+        }),
+        maximized: place.is_some_and(|place| place.maximized),
+        exit_on_close_request: false,
+        icon: look::icon(),
+        ..window::Settings::default()
+    }
+}
+
+/// The smallest window that shows everything. A small screen has to have room for it.
+fn least_size(text: TextSize) -> Size {
+    let height: f32 = if text == TextSize::Normal { 580.0 } else { 640.0 };
+    Size::new(820.0 * text.factor(), height)
 }
 
 #[derive(Clone)]
@@ -98,6 +128,16 @@ pub enum Message {
     CopyDetails,
     Tick,
     Key(keyboard::Event),
+    Shade(Shade),
+    Text(TextSize),
+    /// Makes the window large enough for the text.
+    Fit,
+    Placed(Point),
+    Sized(Size),
+    /// The screens there are, once the window is where it was.
+    Screens(Result<Vec<iced::Rectangle>, String>),
+    Close(window::Id),
+    Closing(bool),
 
     Server(Result<Box<ServerInfo>, String>),
     /// Time to see whether there is something new.
@@ -168,6 +208,9 @@ pub struct Launcher {
     own: PathBuf,
     log: Log,
     pub settings: Settings,
+    pub theme: Theme,
+    /// Whether Windows shows apps in light colours.
+    windows_light: bool,
     pub server: Option<String>,
     pub typed_server: String,
     pub info: Option<ServerInfo>,
@@ -225,11 +268,11 @@ pub struct Launcher {
 }
 
 impl Launcher {
-    fn boot() -> (Self, Task<Message>) {
+    fn boot(settings: Settings) -> (Self, Task<Message>) {
         let own = settings::own_folder();
         play::sweep(&own);
         update::sweep();
-        let mut launcher = Self::new(own);
+        let mut launcher = Self::with(own, settings);
         launcher.say(&format!("Launcher {VERSION} started."));
         let task = launcher.ask_server();
         if launcher.settings.damaged {
@@ -237,12 +280,28 @@ impl Launcher {
             launcher.trouble = Some((Place::Files, why.into()));
             launcher.log.error(why, &[]);
         }
+        let placed = launcher.settings.place.is_some_and(|place| place.at.is_some());
+        let screens = placed.then(|| work(|| Message::Screens(pc::screens())));
+        let task = Task::batch([task, screens.unwrap_or_else(Task::none)]);
         (launcher, task)
     }
 
+    #[cfg(test)]
     fn new(own: PathBuf) -> Self {
         let settings = Settings::load(&own);
+        Self::with(own, settings)
+    }
+
+    fn with(own: PathBuf, settings: Settings) -> Self {
+        let mut launcher = Self::plain(own, settings);
+        launcher.see_windows();
+        launcher
+    }
+
+    fn plain(own: PathBuf, settings: Settings) -> Self {
         Self {
+            theme: look::theme(&look::DARK),
+            windows_light: false,
             agent: server::agent(),
             server: settings.server(),
             typed_server: String::new(),
@@ -312,10 +371,38 @@ impl Launcher {
                 Some(Message::Files(vec![path]))
             }
             iced::Event::Window(window::Event::Focused) => Some(Message::Focused),
+            iced::Event::Window(window::Event::Moved(at)) => Some(Message::Placed(at)),
+            iced::Event::Window(window::Event::Resized(size)) => Some(Message::Sized(size)),
             _ => None,
         });
         let keys = keyboard::listen().map(Message::Key);
-        Subscription::batch([ticks, turns, calls, keys, dropped, watch])
+        let close = window::close_requests().map(Message::Close);
+        Subscription::batch([ticks, turns, calls, keys, dropped, watch, close])
+    }
+
+    /// Takes over what Windows' settings say about colours.
+    fn see_windows(&mut self) {
+        self.windows_light = pc::is_light();
+        self.paint();
+    }
+
+    fn paint(&mut self) {
+        let light = match self.settings.shade {
+            Shade::Dark => false,
+            Shade::Light => true,
+            Shade::Windows => self.windows_light,
+        };
+        let colours = if light { look::LIGHT } else { look::DARK };
+        self.theme = look::theme(&colours);
+    }
+
+    /// The window's place so far, to write down when it closes.
+    fn place(&mut self) -> &mut settings::Place {
+        self.settings.place.get_or_insert(settings::Place {
+            at: None,
+            size: (1000.0, 640.0),
+            maximized: false,
+        })
     }
 
     pub fn folder(&self) -> PathBuf {
@@ -1052,7 +1139,10 @@ impl Launcher {
                 }
             }
             Message::Mods(message) => return self.mods.update(message),
-            Message::OpenSettings => self.settings_open = true,
+            Message::OpenSettings => {
+                self.settings_open = true;
+                return keys::let_go();
+            }
             Message::CloseSettings => self.close_settings(),
             Message::CopyDetails => {
                 self.copied = true;
@@ -1074,13 +1164,64 @@ impl Launcher {
             Message::Open(url) => open(&url),
             Message::Tick => return self.tick(),
             Message::Key(event) => return self.key(&event),
+            Message::Shade(shade) => {
+                self.settings.shade = shade;
+                self.save();
+                self.paint();
+            }
+            Message::Text(text) => {
+                self.settings.text = text;
+                self.save();
+                return Task::done(Message::Fit);
+            }
+            Message::Fit => {
+                let (text, least) = (self.settings.text, least_size(self.settings.text));
+                let least = Size::new(least.width / text.factor(), least.height / text.factor());
+                return window::latest().and_then(move |id| window::set_min_size(id, Some(least)));
+            }
+            // A minimized window is far off every screen and has no size.
+            Message::Placed(at) => {
+                let factor = self.settings.text.factor();
+                if at.x * factor > -20_000.0 && at.y * factor > -20_000.0 {
+                    self.place().at = Some((at.x * factor, at.y * factor));
+                }
+            }
+            Message::Sized(size) => {
+                let factor = self.settings.text.factor();
+                if size.width >= 100.0 && size.height >= 100.0 {
+                    self.place().size = (size.width * factor, size.height * factor);
+                }
+            }
+            Message::Screens(screens) => {
+                let screens = screens.unwrap_or_else(|why| {
+                    self.say(&format!("The screens are not known: {why}"));
+                    Vec::new()
+                });
+                let place = *self.place();
+                let (Some((x, y)), false) = (place.at, screens.is_empty()) else {
+                    return Task::none();
+                };
+                let size = Size::new(place.size.0, place.size.1);
+                if let Some(at) = pc::back_on_screen(Point::new(x, y), size, &screens) {
+                    return window::latest().and_then(move |id| window::move_to(id, at));
+                }
+            }
+            Message::Close(id) => return window::is_maximized(id).map(Message::Closing),
+            Message::Closing(maximized) => {
+                self.close(maximized);
+                return iced::exit();
+            }
             Message::Server(answer) => return self.server_answered(answer),
             Message::Watch => {
                 // Not every launcher at the same moment.
+                self.see_windows();
                 let spread = Duration::from_millis(u64::from(std::process::id()) * 7919 % 180_000);
                 return self.look(Duration::from_secs(9 * 60) + spread);
             }
-            Message::Focused => return self.look(STALE),
+            Message::Focused => {
+                self.see_windows();
+                return self.look(STALE);
+            }
             Message::Looked(server, answer, newer) => return self.looked(&server, answer, newer),
             Message::UpdateLauncher => return self.update_launcher(),
             Message::LauncherUpdated(done) => {
@@ -1205,6 +1346,20 @@ impl Launcher {
             Err(why) => self.fail(Place::Files, why),
         };
         Task::batch([old, self.check(false)])
+    }
+
+    /// Writes down the window's place. A maximized one goes back to the size it had before.
+    fn close(&mut self, maximized: bool) {
+        let before = Settings::load(&self.own).place;
+        let place = self.place();
+        place.maximized = maximized;
+        if maximized {
+            let before = before.map_or((None, (1000.0, 640.0)), |place| (place.at, place.size));
+            (place.at, place.size) = before;
+        }
+        if let Err(why) = self.settings.save(&self.own) {
+            self.log.error(&why, &[]);
+        }
     }
 
     fn close_settings(&mut self) {
@@ -1390,15 +1545,14 @@ impl Launcher {
         window::latest().and_then(|id| window::minimize(id, false))
     }
 
-    /// Keys that no field took: Tab moves between fields, Escape closes the settings, Enter
+    /// Keys that nothing took: Tab goes to the next thing to press or fill in, Escape closes the settings, Enter
     /// presses the main button.
     fn key(&mut self, event: &keyboard::Event) -> Task<Message> {
         let keyboard::Event::KeyPressed { key: Key::Named(key), modifiers, .. } = event else {
             return Task::none();
         };
         match key {
-            Named::Tab if modifiers.shift() => return operation::focus_previous(),
-            Named::Tab => return operation::focus_next(),
+            Named::Tab => return keys::step(modifiers.shift(), self.settings_open),
             Named::Escape => self.close_settings(),
             Named::Enter
                 if !self.settings_open
@@ -1461,6 +1615,8 @@ pub mod tests {
         let info = r#"{"name": "Example", "login": "https://example.org",
             "game": "example.org:1", "build": "X", "sign_up": "https://example.org/join"}"#;
         let mut launcher = Launcher::new(own.to_owned());
+        launcher.settings.shade = Shade::Dark;
+        launcher.paint();
         launcher.server = Some(format!("https://test-app-{}.invalid", std::process::id()));
         launcher.info = Some(serde_json::from_str(info).unwrap());
         launcher.files = Files::Ready;
@@ -1477,7 +1633,7 @@ pub mod tests {
         );
         let mut window = window;
         if let Some(folder) = std::env::var_os("TRV_PICTURES") {
-            let drawn = window.snapshot(&look::theme()).unwrap();
+            let drawn = window.snapshot(&launcher.theme).unwrap();
             assert!(drawn.matches_image(PathBuf::from(folder).join(picture)).unwrap());
         }
         if words.is_empty() {
@@ -1670,6 +1826,91 @@ pub mod tests {
         assert_eq!(launcher.folder(), to);
         assert_eq!(Settings::load(own.path()).folder, Some(to));
         assert!(!from.exists() && launcher.trouble.is_none());
+    }
+
+    #[test]
+    fn the_window_comes_back_as_it_was() {
+        let own = tempfile::tempdir().unwrap();
+        for text in [TextSize::Normal, TextSize::Large, TextSize::Larger] {
+            let mut launcher = Launcher::new(own.path().to_owned());
+            launcher.settings.text = text;
+            let factor = text.factor();
+            // As iced tells them: in units that grow with the text.
+            let _ = launcher.update(Message::Placed(Point::new(-300.0 / factor, 40.0 / factor)));
+            let size = Size::new(1200.0 / factor, 800.0 / factor);
+            let _ = launcher.update(Message::Sized(size));
+            let _ = launcher.update(Message::Placed(Point::new(-32_000.0, -32_000.0)));
+            let _ = launcher.update(Message::Sized(Size::ZERO));
+            let _ = launcher.update(Message::Closing(false));
+            let settings = Settings::load(own.path());
+            let window = first_window(&settings);
+            let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+            assert!(near(window.size.width, size.width) && near(window.size.height, size.height));
+            let window::Position::Specific(at) = window.position else { panic!("not placed") };
+            assert!(near(at.x, -300.0) && near(at.y, 40.0));
+
+            let mut launcher = Launcher::new(own.path().to_owned());
+            let _ = launcher.update(Message::Placed(Point::new(-8.0, -8.0)));
+            let _ = launcher.update(Message::Sized(Size::new(1920.0, 1000.0)));
+            let _ = launcher.update(Message::Closing(true));
+            let place = Settings::load(own.path()).place.unwrap();
+            assert!(place.maximized && near(place.size.0, 1200.0) && place.at.unwrap().0 < -200.0);
+        }
+    }
+
+    #[test]
+    fn the_keyboard_reaches_everything() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        let stops = |launcher: &Launcher, over| {
+            let size = Size::new(1000.0, 640.0);
+            keys::tests::Window::new(view::view(launcher), size).stops(over)
+        };
+        // Two tabs, two fields, the tick, "Create an account" and Settings.
+        assert_eq!(stops(&launcher, false), 7);
+        signed_in(&mut launcher, "anna");
+        signed_in(&mut launcher, "bert");
+        // Two tabs, three for each account, "Add an account", Play and Settings.
+        assert_eq!(stops(&launcher, false), 11);
+        launcher.settings_open = true;
+        let size = Size::new(1000.0, 640.0);
+        let theme = launcher.theme.clone();
+        let mut window = keys::tests::Window::new(view::view(&launcher), size);
+        window.tab(true);
+        window.save(&theme, "keys-settings");
+        for _ in 0..30 {
+            window.tab(true);
+            window.tap(Named::Space);
+        }
+        let messages = std::mem::take(&mut window.messages);
+        drop(window);
+        assert!(messages.iter().any(|message| matches!(message, Message::CloseSettings)));
+        assert!(!messages.iter().any(|message| matches!(message, Message::Main)));
+        launcher.settings_open = false;
+        let mut window = keys::tests::Window::new(view::view(&launcher), size);
+        for _ in 0..10 {
+            window.tab(false);
+        }
+        window.save(&theme, "keys-main");
+    }
+
+    #[test]
+    fn it_is_light_and_large_when_asked() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        signed_in(&mut launcher, "anna");
+        launcher.settings_open = true;
+        press(&mut launcher, "Light", "look-dark");
+        press(&mut launcher, "Larger", "look-light");
+        let kept = Settings::load(own.path());
+        assert_eq!((kept.shade, kept.text), (Shade::Light, TextSize::Larger));
+        for (open, name) in [(true, "least-settings"), (false, "least")] {
+            launcher.settings_open = open;
+            let least = least_size(TextSize::Larger);
+            let size = Size::new(least.width / 1.25, least.height / 1.25);
+            let theme = launcher.theme.clone();
+            keys::tests::Window::new(view::view(&launcher), size).save(&theme, name);
+        }
     }
 
     #[test]

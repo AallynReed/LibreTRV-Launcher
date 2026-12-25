@@ -2,18 +2,15 @@
 
 use std::fs;
 use std::io;
-use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
-use crate::{VERSION, settings, update};
+use crate::{VERSION, pc, settings, update};
 
 const NAME: &str = "LibreTRV-Launcher.exe";
 
 /// The installed launcher's version, beside it.
 const VERSION_FILE: &str = "version.txt";
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Makes the shortcuts to `TRV_EXE` on the desktop and in the Start menu.
 const SHORTCUTS: &str = "$shell = New-Object -ComObject WScript.Shell
@@ -63,11 +60,7 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn shortcuts(home: &Path) {
-    let _ = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", SHORTCUTS])
-        .env("TRV_EXE", home)
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
+    let _ = pc::powershell(SHORTCUTS, &[("TRV_EXE", home.as_os_str())]);
 }
 
 #[cfg(test)]

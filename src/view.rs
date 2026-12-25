@@ -11,8 +11,10 @@ use iced::{Alignment, Color, ContentFit, Element, Length, mouse};
 use crate::VERSION;
 use crate::app::{Files, Launcher, Message, Move, Place};
 use crate::files;
+use crate::keys::{self, reach};
 use crate::look::{self, strong, words};
 use crate::mods_view::{self, TABS};
+use crate::settings::{Shade, TextSize};
 
 pub type Part<'a> = Element<'a, Message>;
 
@@ -64,10 +66,11 @@ fn banner(app: &Launcher) -> Part<'_> {
         }
     };
     match app.info.as_ref().and_then(|info| info.banner_link.clone()) {
-        Some(link) => mouse_area(board)
-            .on_press(Message::Open(link))
-            .interaction(mouse::Interaction::Pointer)
-            .into(),
+        Some(link) => keys::reach_whole(
+            mouse_area(board)
+                .on_press(Message::Open(link))
+                .interaction(mouse::Interaction::Pointer),
+        ),
         None => board,
     }
 }
@@ -78,11 +81,12 @@ fn trouble(app: &Launcher, place: Place) -> Option<Part<'_>> {
 }
 
 pub fn plain(label: &str, press: Option<Message>) -> Part<'_> {
-    button(iced::widget::text(label).size(15))
+    let on = press.is_some();
+    let button = button(iced::widget::text(label).size(15))
         .padding([8, 16])
         .style(look::plain_button)
-        .on_press_maybe(press)
-        .into()
+        .on_press_maybe(press);
+    reach(button, on)
 }
 
 pub const EYE: &str = "\u{e7b3}";
@@ -95,7 +99,7 @@ fn eye<'a>(shut: bool, press: Message) -> Part<'a> {
     let icon = iced::widget::text(icon).size(16).font(iced::Font::with_name("Segoe MDL2 Assets"));
     let eye = button(icon).padding([8, 6]).style(look::link).on_press(press);
     let hint = container(words(does, 13.0, look::INK)).padding([4, 8]).style(look::dialog);
-    tooltip(eye, hint, tooltip::Position::Top).into()
+    tooltip(reach(eye, true), hint, tooltip::Position::Top).into()
 }
 
 pub fn tab<'a>(
@@ -103,19 +107,19 @@ pub fn tab<'a>(
     shown: bool,
     press: Message,
 ) -> Part<'a> {
-    button(iced::widget::text(label).size(15))
+    let button = button(iced::widget::text(label).size(15))
         .padding([7, 16])
         .style(look::tab(shown))
-        .on_press(press)
-        .into()
+        .on_press(press);
+    reach(button, true)
 }
 
 pub fn link(label: &str, press: Message) -> Part<'_> {
-    button(iced::widget::text(label).size(15))
+    let button = button(iced::widget::text(label).size(15))
         .padding([8, 0])
         .style(look::link)
-        .on_press(press)
-        .into()
+        .on_press(press);
+    reach(button, true)
 }
 
 fn address(app: &Launcher) -> Part<'_> {
@@ -231,7 +235,7 @@ fn sign_in(app: &Launcher) -> Part<'_> {
     ];
     match trouble(app, Place::SignIn) {
         Some(why) => form.push(why).push(buttons),
-        None => form.push(keep).push(buttons),
+        None => form.push(reach(keep, true)).push(buttons),
     }
     .spacing(10)
     .into()
@@ -317,7 +321,7 @@ fn game(app: &Launcher) -> Part<'_> {
         .padding(0)
         .style(look::main_button)
         .on_press_maybe(enabled.then_some(Message::Main));
-    let mut side = column![main].spacing(10).height(Length::Fill);
+    let mut side = column![reach(main, enabled)].spacing(10).height(Length::Fill);
     if app.busy() {
         let done = app.progress.done.load(Ordering::Relaxed) as f32;
         let total = app.progress.total.load(Ordering::Relaxed).max(1) as f32;
@@ -361,6 +365,17 @@ fn move_question(asked: &Move) -> Part<'_> {
         .into()
 }
 
+/// One of a few, picked with tabs.
+fn choice<'a, T: Copy + PartialEq>(
+    said: &'a str,
+    now: T,
+    all: &[(&'a str, T)],
+    pick: fn(T) -> Message,
+) -> Part<'a> {
+    let all = all.iter().map(|&(label, one)| tab(label, now == one, pick(one)));
+    column![words(said, 13.0, look::INK_2), row(all).spacing(6).wrap()].spacing(4).into()
+}
+
 fn settings(app: &Launcher) -> Part<'_> {
     let free = !app.busy() && app.games.is_empty();
     let choose = plain("Choose another folder", free.then_some(Message::ChooseFolder));
@@ -371,17 +386,20 @@ fn settings(app: &Launcher) -> Part<'_> {
         Some(asked) => move_question(asked),
         None => row![choose, check].spacing(10).into(),
     };
-    let mut card = column![
-        strong("Settings", 20.0),
+    let shades = [("As Windows", Shade::Windows), ("Dark", Shade::Dark), ("Light", Shade::Light)];
+    let sizes =
+        [("Normal", TextSize::Normal), ("Large", TextSize::Large), ("Larger", TextSize::Larger)];
+    let mut parts = column![
         column![caption("Game folder"), words(app.folder().display().to_string(), 15.0, look::INK)],
         folder,
     ]
     .push(trouble(app, Place::Files))
-    .spacing(14);
+    .push(choice("Colours", app.settings.shade, &shades, Message::Shade))
+    .push(choice("Text size", app.settings.text, &sizes, Message::Text));
     if let Some(server) = &app.server {
-        card = card.push(column![caption("Server"), words(server.as_str(), 15.0, look::INK)]);
+        parts = parts.push(column![caption("Server"), words(server.as_str(), 15.0, look::INK)]);
         if app.settings.server == app.server {
-            card = card.push(plain("Use another server", free.then_some(Message::LeaveServer)));
+            parts = parts.push(plain("Use another server", free.then_some(Message::LeaveServer)));
         }
     }
     let said = if app.copied {
@@ -391,15 +409,27 @@ fn settings(app: &Launcher) -> Part<'_> {
     };
     let copy = plain("Copy details", Some(Message::CopyDetails));
     let said = words(said, 13.0, look::INK_2).width(Length::Fill);
-    card = card.push(row![copy, said].spacing(14).align_y(Alignment::Center));
+    parts = parts.push(row![copy, said].spacing(14).align_y(Alignment::Center));
     let foot = row![
         words(format!("Version {VERSION}"), 13.0, look::INK_2),
         space::horizontal(),
         plain("Close", Some(Message::CloseSettings)),
     ];
-    card = card.push(foot.align_y(Alignment::Center));
-    let card = container(card).padding(24).width(Length::Fixed(500.0)).style(look::dialog);
-    let dim = Color { a: 0.65, ..Color::BLACK };
-    let behind = center(opaque(card)).style(look::filled(dim));
+    // Room for the ring around the first and the last of them.
+    let parts = parts.spacing(14).padding(iced::Padding::from([5, 5]).right(18));
+    let card = column![
+        strong("Settings", 20.0),
+        scrollable(parts).style(look::scroll).width(Length::Fill).height(Length::Fill),
+        foot.align_y(Alignment::Center),
+    ];
+    let card = container(card.spacing(12))
+        .id(keys::OVER)
+        .padding(24)
+        .width(Length::Fixed(560.0))
+        .height(Length::Fill)
+        .max_height(600)
+        .style(look::dialog);
+    let dim = |_: &iced::Theme| look::painted(Color { a: 0.65, ..Color::BLACK });
+    let behind = center(opaque(card)).padding(24).style(dim);
     opaque(mouse_area(behind).on_press(Message::CloseSettings))
 }
