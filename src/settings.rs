@@ -20,6 +20,8 @@ pub struct Settings {
     pub name: String,
     /// The accounts whose sign-in is kept.
     pub accounts: Vec<Account>,
+    /// The accounts with mods of their own (`crate::apart`).
+    pub own_mods: Vec<Account>,
     /// Whether the next sign-in is kept (`crate::kept`).
     pub keep: bool,
 }
@@ -32,7 +34,14 @@ pub struct Account {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { server: None, folder: None, name: String::new(), accounts: Vec::new(), keep: true }
+        Self {
+            server: None,
+            folder: None,
+            name: String::new(),
+            accounts: Vec::new(),
+            own_mods: Vec::new(),
+            keep: true,
+        }
     }
 }
 
@@ -78,6 +87,17 @@ impl Settings {
 
     pub fn drop_account(&mut self, server: &str, name: &str) {
         self.accounts.retain(|account| account.server != server || account.name != name);
+    }
+
+    pub fn has_own_mods(&self, server: &str, name: &str) -> bool {
+        self.own_mods.iter().any(|account| account.server == server && account.name == name)
+    }
+
+    pub fn set_own_mods(&mut self, server: &str, name: &str, own: bool) {
+        self.own_mods.retain(|account| account.server != server || account.name != name);
+        if own {
+            self.own_mods.push(Account { server: server.to_owned(), name: name.to_owned() });
+        }
     }
 
     pub fn game_folder(&self, own: &Path) -> PathBuf {

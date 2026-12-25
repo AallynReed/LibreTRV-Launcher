@@ -17,11 +17,17 @@ pub fn view(app: &Launcher) -> Part<'_> {
         return center(words("Install the game first, then add mods here.", 16.0, look::INK_2))
             .into();
     }
+    if app.shares_mods() {
+        let trouble = mods.trouble.as_ref().map(|why| words(why.as_str(), 14.0, look::BAD));
+        return column![].push(whose(app)).push(trouble).push(shared(app)).padding([16, 28]).into();
+    }
     let body: Part = match mods.page {
         Page::Mine => mine(mods),
         _ => found(mods),
     };
-    column![head(mods)]
+    column![]
+        .push(whose(app))
+        .push(head(mods))
         .push(
             (!app.games.is_empty()).then(|| {
                 words("Changes show up the next time the game starts.", 14.0, look::INK_2)
@@ -37,6 +43,43 @@ pub fn view(app: &Launcher) -> Part<'_> {
         .spacing(12)
         .padding([16, 28])
         .into()
+}
+
+/// Whose mods the tab shows, once there is an account.
+fn whose(app: &Launcher) -> Option<Part<'_>> {
+    let accounts = app.accounts();
+    if accounts.is_empty() {
+        return None;
+    }
+    let of = app.mods_of.as_deref();
+    let mut tabs = row![tab("Shared mods", of.is_none(), Message::ModsOf(None))].spacing(6);
+    for name in accounts {
+        tabs = tabs.push(tab(name, of == Some(name), Message::ModsOf(Some(name.to_owned()))));
+    }
+    let bar = scrollable::Scrollbar::new().width(4).scroller_width(4);
+    let tabs = scrollable(tabs).direction(scrollable::Direction::Horizontal(bar));
+    let back = of
+        .filter(|name| app.has_own_mods(name))
+        .map(|name| link("Use the shared mods instead", Message::OwnMods(name.to_owned(), false)));
+    let whole = row![container(tabs).width(Length::Fill)].push(back).spacing(16);
+    Some(whole.align_y(Alignment::Center).into())
+}
+
+/// The tab of an account that plays with the shared mods.
+fn shared(app: &Launcher) -> Part<'_> {
+    let name = app.mods_of.as_deref().unwrap_or_default();
+    let give = if app.parting { "Copying the mods" } else { "Give it mods of its own" };
+    let press = (!app.parting).then(|| Message::OwnMods(name.to_owned(), true));
+    center(
+        column![
+            strong(format!("{name} plays with the shared mods."), 18.0),
+            words("Its own mods start as a copy of the shared ones.", 15.0, look::INK_2),
+            plain(give, press),
+        ]
+        .spacing(12)
+        .align_x(Alignment::Center),
+    )
+    .into()
 }
 
 fn head(mods: &Mods) -> Part<'_> {

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod apart;
 mod app;
 mod files;
 mod install;
@@ -14,7 +15,7 @@ mod settings;
 mod update;
 mod view;
 
-pub const VERSION: &str = "2026.12.04a";
+pub const VERSION: &str = "2026.12.05a";
 
 fn main() -> iced::Result {
     if install::settle() {

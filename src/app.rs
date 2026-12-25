@@ -19,7 +19,7 @@ use crate::mods::{self, Mods};
 use crate::play::{self, Game, Refused, SignedIn};
 use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings};
-use crate::{kept, look, one, update, view};
+use crate::{apart, kept, look, one, update, view};
 
 /// A sign-in is good for 12 hours on the server; the launcher asks again a little before.
 const SIGN_IN_LASTS: Duration = Duration::from_secs(11 * 3600);
@@ -61,6 +61,11 @@ pub enum Message {
     Main,
     OpenSettings,
     ShowMods(bool),
+    /// Shows the mods of an account, or the shared ones.
+    ModsOf(Option<String>),
+    /// Gives an account mods of its own, or puts it back on the shared ones.
+    OwnMods(String, bool),
+    Parted(String, Result<(), String>),
     Mods(mods::Message),
     CloseSettings,
     ChooseFolder,
@@ -139,6 +144,10 @@ pub struct Launcher {
     pub settings_open: bool,
     pub mods_open: bool,
     pub mods: Mods,
+    /// The account whose mods the Mods tab shows; none for the shared ones.
+    pub mods_of: Option<String>,
+    /// An account's own mods are being set up.
+    pub parting: bool,
 }
 
 impl Launcher {
@@ -175,6 +184,8 @@ impl Launcher {
             settings_open: false,
             mods_open: false,
             mods: Mods::new(),
+            mods_of: None,
+            parting: false,
             own,
             settings,
         }
@@ -206,6 +217,39 @@ impl Launcher {
 
     pub fn folder(&self) -> PathBuf {
         self.settings.game_folder(&self.own)
+    }
+
+    pub fn has_own_mods(&self, name: &str) -> bool {
+        self.settings.has_own_mods(self.server.as_deref().unwrap_or_default(), name)
+    }
+
+    /// Whether the account on the Mods tab still plays with the shared mods.
+    pub fn shares_mods(&self) -> bool {
+        self.mods_of.as_ref().is_some_and(|name| !self.has_own_mods(name))
+    }
+
+    fn open_mods(&mut self) -> Task<Message> {
+        let folder = self.folder();
+        if self.mods_of.as_ref().is_some_and(|name| !self.accounts().contains(&name.as_str())) {
+            self.mods_of = None;
+        }
+        if !folder.join(play::EXE).is_file() || self.shares_mods() {
+            return Task::none();
+        }
+        let folder = match &self.mods_of {
+            Some(name) => apart::folder(&folder, name),
+            None => folder,
+        };
+        self.mods.open(folder)
+    }
+
+    /// The game folder that the account `name` plays from.
+    fn folder_of(&self, name: &str) -> Result<PathBuf, String> {
+        let game = self.folder();
+        if self.has_own_mods(name) && game.join(play::EXE).is_file() {
+            return apart::prepare(&game, name);
+        }
+        Ok(game)
     }
 
     pub fn busy(&self) -> bool {
@@ -401,7 +445,10 @@ impl Launcher {
         let Some(info) = &self.info else {
             return Task::none();
         };
-        match play::start(&self.folder(), &self.own, info, signed) {
+        let started = self
+            .folder_of(&signed.name)
+            .and_then(|folder| play::start(&folder, &self.own, info, signed));
+        match started {
             Ok(game) => {
                 self.trouble = None;
                 self.games.push(game);
@@ -493,8 +540,38 @@ impl Launcher {
             Message::Main => return self.main(),
             Message::ShowMods(show) => {
                 self.mods_open = show;
-                if show && self.folder().join(play::EXE).is_file() {
-                    return self.mods.open(self.folder());
+                if show {
+                    return self.open_mods();
+                }
+            }
+            Message::ModsOf(name) => {
+                self.mods_of = name;
+                return self.open_mods();
+            }
+            Message::OwnMods(name, true) => {
+                self.parting = true;
+                self.mods.trouble = None;
+                let game = self.folder();
+                return work(move || {
+                    let done = apart::prepare(&game, &name).map(|_| ());
+                    Message::Parted(name, done)
+                });
+            }
+            Message::OwnMods(name, false) => {
+                let server = self.server.clone().unwrap_or_default();
+                self.settings.set_own_mods(&server, &name, false);
+                self.save();
+            }
+            Message::Parted(name, done) => {
+                self.parting = false;
+                match done {
+                    Ok(()) => {
+                        let server = self.server.clone().unwrap_or_default();
+                        self.settings.set_own_mods(&server, &name, true);
+                        self.save();
+                        return self.open_mods();
+                    }
+                    Err(why) => self.mods.trouble = Some(why),
                 }
             }
             Message::Mods(message) => return self.mods.update(message),
@@ -838,5 +915,34 @@ pub mod tests {
         assert!(launcher.asks_name());
         press(&mut launcher, "Back", "refused");
         assert_eq!(launcher.accounts(), ["anna"]);
+    }
+
+    #[test]
+    fn an_account_gets_its_own_mods() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        let game = own.path().join("Game");
+        std::fs::create_dir_all(game.join("mods")).unwrap();
+        std::fs::write(game.join("mods/a.txt"), "").unwrap();
+        signed_in(&mut launcher, "anna");
+        signed_in(&mut launcher, "bert");
+        press(&mut launcher, "Mods", "tabs");
+        press(&mut launcher, "anna", "shared");
+        assert!(launcher.shares_mods());
+        assert_eq!(launcher.folder_of("anna").unwrap(), game);
+        press(&mut launcher, "Give it mods of its own", "give");
+        assert!(launcher.parting);
+        let done = apart::prepare(&game, "anna").map(|_| ());
+        let _ = launcher.update(Message::Parted("anna".into(), done));
+        assert!(!launcher.shares_mods() && !launcher.parting);
+        let annas = launcher.folder_of("anna").unwrap();
+        assert!(annas != game && annas.join("mods/a.txt").exists());
+        assert_eq!(launcher.folder_of("bert").unwrap(), game);
+        assert!(
+            Settings::load(own.path()).has_own_mods(launcher.server.as_deref().unwrap(), "anna")
+        );
+        press(&mut launcher, "Use the shared mods instead", "own");
+        assert_eq!(launcher.folder_of("anna").unwrap(), game);
+        assert!(annas.join("mods/a.txt").exists(), "kept for another time");
     }
 }
