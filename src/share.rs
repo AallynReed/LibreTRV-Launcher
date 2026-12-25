@@ -416,7 +416,7 @@ pub struct Share {
     typed: String,
     plan: Option<Plan>,
     others: bool,
-    working: bool,
+    pub working: bool,
     /// Grows with each question, so that a late answer to an earlier one is dropped.
     asked: u64,
 }

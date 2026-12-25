@@ -12,7 +12,7 @@ use crate::app::{Files, Launcher, Message, Move, Place};
 use crate::files;
 use crate::keys::{self, reach};
 use crate::look::{self, strong, words};
-use crate::mods_view::{self, TABS};
+use crate::mods_view;
 use crate::scene::scene;
 use crate::seasons::{self, Pick};
 use crate::settings::{Shade, TextSize};
@@ -54,8 +54,9 @@ pub fn view(app: &Launcher) -> Part<'_> {
     let below = container(below).padding([22, 28]).width(Length::Fill).height(BELOW);
     let below = below.style(look::filled(look::GROUND));
     // The software renderer draws a covering picture past its place, so the rest lies over it.
-    let under =
-        column![space().height(TABS), banner(app)].push(strip()).push(space().height(BELOW));
+    let under = column![space().height(mods_view::high(app)), banner(app)]
+        .push(strip())
+        .push(space().height(BELOW));
     let over = column![mods_view::tabs(app), space::vertical()].push(strip()).push(below);
     let page = stack![under, over];
     if app.settings_open { stack![page, settings(app)].into() } else { page.into() }
@@ -148,12 +149,12 @@ pub fn hint<'a>(part: Part<'a>, does: impl iced::widget::text::IntoFragment<'a>)
 pub fn tab<'a>(
     label: impl iced::widget::text::IntoFragment<'a>,
     shown: bool,
-    press: Message,
+    press: impl Into<Option<Message>>,
 ) -> Part<'a> {
     let button = button(iced::widget::text(label).size(15))
         .padding([7, 16])
         .style(look::tab(shown))
-        .on_press(press);
+        .on_press_maybe(press.into());
     reach(button, true)
 }
 

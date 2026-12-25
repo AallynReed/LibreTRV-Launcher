@@ -255,6 +255,15 @@ impl Mods {
         Task::batch([self.read(), found])
     }
 
+    /// Forgets everything; what is still on its way for a search is not taken for the next one.
+    pub fn leave(&mut self) {
+        *self = Self { search: self.search + 1, ..Self::new() };
+    }
+
+    pub fn busy(&self) -> bool {
+        !self.doing.is_empty() || self.share.as_ref().is_some_and(|share| share.working)
+    }
+
     pub fn folder(&self) -> &Path {
         &self.folder
     }
@@ -438,6 +447,9 @@ impl Mods {
             Message::Of(folder, message) => {
                 if folder == self.folder {
                     return self.update(*message);
+                }
+                if let Message::Changed(_, Err(why)) | Message::Removed(_, _, Err(why)) = *message {
+                    self.trouble = Some(why);
                 }
             }
             Message::Show(page) => {
@@ -1217,8 +1229,17 @@ pub mod tests {
         let read = || Message::Mine(Ok(vec![one("Axe", "Zed", &[])]));
         let _ = mods.update(Message::Of("old".into(), Box::new(read())));
         assert!(mods.mine.is_none());
+        let failed = Message::Changed("x".into(), Err("It is in use.".into()));
+        let _ = mods.update(Message::Of("old".into(), Box::new(failed)));
+        assert_eq!(mods.trouble.as_deref(), Some("It is in use."), "what failed is still told");
         let _ = mods.update(Message::Of("new".into(), Box::new(read())));
         assert_eq!(mods.shown().len(), 1);
+
+        mods.doing.insert("x".into());
+        assert!(mods.busy());
+        let done = Message::Changed("x".into(), Ok(None));
+        let _ = mods.update(Message::Of("new".into(), Box::new(done)));
+        assert!(!mods.busy());
     }
 
     #[test]

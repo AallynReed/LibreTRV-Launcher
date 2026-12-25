@@ -379,38 +379,43 @@ pub fn tabs(app: &Launcher) -> Part<'_> {
     let shots = tab("Screenshots", app.shots.open, Message::ShowShots);
     let tabs = row![tab("Play", play, Message::ShowMods(false)), mods].push(news).push(shots);
     let tabs = tabs.push(account_view::heading(app));
-    let servers = app.settings.servers();
-    let several = servers.len() > 1;
-    let switch = several.then(|| {
-        let tabs = servers.into_iter().map(|address| {
-            let name = look::short(app.settings.server_name(&address), 18);
-            let now = app.server.as_ref() == Some(&address);
-            tab(name, now, Message::OpenServer(address))
-        });
-        let label = words("Server", 13.0, look::INK_2);
-        let tabs = row![label, row(tabs).spacing(6)].spacing(10).align_y(Alignment::Center);
-        let line = scrollable(container(tabs).padding([0, 3]));
-        let bar = scrollable::Scrollbar::hidden();
-        let line = line.direction(scrollable::Direction::Horizontal(bar));
-        container(line).align_right(Length::Fill)
-    });
-    let gap = (!several).then(space::horizontal);
     let newer = app.newer.as_ref().map(|version| {
         let said = words(format!("Launcher {version} is out."), 14.0, look::INK);
         row![said, link("Update it now", Message::UpdateLauncher)]
             .spacing(12)
             .align_y(Alignment::Center)
     });
-    container(tabs.push(gap).push(switch).push(newer).spacing(6).align_y(Alignment::Center))
-        .padding([6, 28])
-        .width(Length::Fill)
-        .height(Length::Fixed(TABS))
-        .style(look::filled(look::PANEL))
-        .into()
+    let tabs = tabs.push(space::horizontal()).push(newer).spacing(6).align_y(Alignment::Center);
+    let line = |line, high| {
+        let line = container(line).padding([0, 28]).width(Length::Fill).align_y(Alignment::Center);
+        line.height(Length::Fixed(high)).style(look::filled(look::PANEL))
+    };
+    column![line(tabs, TABS)].push(servers(app).map(|servers| line(servers, SERVERS))).into()
 }
 
-/// The height of the tabs.
-pub const TABS: f32 = 48.0;
+/// The servers to go to, when there are several.
+fn servers(app: &Launcher) -> Option<iced::widget::Row<'_, Message>> {
+    let servers = app.settings.servers();
+    if servers.len() < 2 {
+        return None;
+    }
+    let switch = app.may_switch();
+    let tabs = servers.into_iter().map(|address| {
+        let name = look::short(app.settings.server_name(&address), 24);
+        let now = app.server.as_ref() == Some(&address);
+        tab(name, now, (now || switch).then_some(Message::OpenServer(address)))
+    });
+    let label = words("Server", 13.0, look::INK_2);
+    Some(row![label, sideways(row(tabs).spacing(6))].spacing(10).align_y(Alignment::Center))
+}
+
+/// The height of [`tabs`].
+pub fn high(app: &Launcher) -> f32 {
+    if app.settings.servers().len() < 2 { TABS } else { TABS + SERVERS }
+}
+
+const TABS: f32 = 48.0;
+const SERVERS: f32 = 50.0;
 
 fn thousands(number: i64) -> String {
     let digits = number.max(0).to_string();

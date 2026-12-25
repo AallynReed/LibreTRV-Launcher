@@ -1260,7 +1260,7 @@ impl Launcher {
             && !self.signing_in
             && !self.parting
             && self.queue.is_empty()
-            && self.mods.doing.is_empty()
+            && !self.mods.busy()
             && !self.account.is_ending()
             && !self.assign.as_ref().is_some_and(|asked| asked.working)
     }
@@ -1287,7 +1287,7 @@ impl Launcher {
         self.name.clear();
         self.banners.clear();
         self.revealed.clear();
-        self.mods = Mods::new();
+        self.mods.leave();
         (self.mods_open, self.shots.open, self.adding) = (false, false, false);
         (self.newer, self.trouble, self.crashed) = (None, None, None);
         (self.mods_of, self.assign) = (None, None);
@@ -1827,7 +1827,8 @@ impl Launcher {
         let Some(base) = info.files.clone() else {
             return self.enter(info);
         };
-        if update::just_updated() {
+        // A new launcher would not know the sign-ins that are not kept, so its button waits for a press.
+        if update::just_updated() || !self.away.is_empty() || !self.passing.is_empty() {
             return self.enter(info);
         }
         self.updating = true;
@@ -2529,6 +2530,21 @@ pub mod tests {
                 window.save(&theme, &format!("servers-{page}-{name}"));
             }
         }
+        let known = launcher.settings.clone();
+        for n in 0..4 {
+            launcher.settings.open_server(&format!("https://a-long-address-{n}.example.org"));
+        }
+        launcher.settings.current.clone_from(&known.current);
+        launcher.newer = Some("2030.01.01a".into());
+        let least = Size::new(820.0, 512.0);
+        keys::tests::Window::new(view::view(&launcher), least)
+            .save(&launcher.theme, "servers-many");
+        launcher.files = Files::Fetching;
+        keys::tests::Window::new(view::view(&launcher), least)
+            .save(&launcher.theme, "servers-busy");
+        assert!(!launcher.may_switch());
+        launcher.files = Files::Unknown;
+        launcher.settings = known;
         let _ = launcher.update(Message::LeaveServer);
         assert_eq!(launcher.settings.servers(), std::slice::from_ref(&first));
         assert_eq!((launcher.server.as_ref(), launcher.games.len()), (Some(&first), 1));
