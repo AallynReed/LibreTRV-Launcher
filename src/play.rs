@@ -355,6 +355,7 @@ mod tests {
             banner: None,
             banner_link: None,
             sign_up: None,
+            theme: None,
         }
     }
 

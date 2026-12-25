@@ -19,6 +19,7 @@ use crate::files::{self, FileList, Progress};
 use crate::log::{self, Log};
 use crate::mods::{self, Mods};
 use crate::play::{self, Game, Refused, SignedIn};
+use crate::seasons::{self, Pick, Season};
 use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings, Shade, TextSize};
 use crate::{VERSION, apart, kept, keys, look, moving, one, pc, update, view};
@@ -130,6 +131,8 @@ pub enum Message {
     Key(keyboard::Event),
     Shade(Shade),
     Text(TextSize),
+    Theme(Pick),
+    Unfocused,
     /// Makes the window large enough for the text.
     Fit,
     Placed(Point),
@@ -211,6 +214,11 @@ pub struct Launcher {
     pub theme: Theme,
     /// Whether Windows shows apps in light colours.
     windows_light: bool,
+    /// Whether Windows asks for less motion.
+    still: bool,
+    unfocused: bool,
+    pub season: Option<&'static Season>,
+    pub light: bool,
     pub server: Option<String>,
     pub typed_server: String,
     pub info: Option<ServerInfo>,
@@ -302,6 +310,10 @@ impl Launcher {
         Self {
             theme: look::theme(&look::DARK),
             windows_light: false,
+            still: false,
+            unfocused: false,
+            season: None,
+            light: false,
             agent: server::agent(),
             server: settings.server(),
             typed_server: String::new(),
@@ -371,6 +383,7 @@ impl Launcher {
                 Some(Message::Files(vec![path]))
             }
             iced::Event::Window(window::Event::Focused) => Some(Message::Focused),
+            iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
             iced::Event::Window(window::Event::Moved(at)) => Some(Message::Placed(at)),
             iced::Event::Window(window::Event::Resized(size)) => Some(Message::Sized(size)),
             _ => None,
@@ -383,6 +396,7 @@ impl Launcher {
     /// Takes over what Windows' settings say about colours.
     fn see_windows(&mut self) {
         self.windows_light = pc::is_light();
+        self.still = pc::reduces_motion();
         self.paint();
     }
 
@@ -392,8 +406,21 @@ impl Launcher {
             Shade::Light => true,
             Shade::Windows => self.windows_light,
         };
-        let colours = if light { look::LIGHT } else { look::DARK };
+        let server = self.info.as_ref().and_then(|info| info.theme.as_deref());
+        let season = self.settings.theme.season(server, chrono::Utc::now());
+        let colours = match season {
+            Some(season) => season.colours(light),
+            None if light => look::LIGHT,
+            None => look::DARK,
+        };
+        (self.season, self.light) = (season, light);
         self.theme = look::theme(&colours);
+    }
+
+    /// Whether what falls over the banner moves: not while a game runs, when another window is in
+    /// front, or when Windows asks for less motion.
+    pub fn moves(&self) -> bool {
+        !self.still && !self.unfocused && self.games.is_empty() && !self.settings_open
     }
 
     /// The window's place so far, to write down when it closes.
@@ -943,7 +970,15 @@ impl Launcher {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let before = (self.trouble.clone(), self.mods.trouble.clone());
+        let theme = self.info.as_ref().and_then(|info| info.theme.clone());
         let task = self.act(message);
+        let named = self.info.as_ref().and_then(|info| info.theme.clone());
+        if named != theme {
+            self.paint();
+            if let Some(unknown) = named.filter(|key| seasons::by_key(key).is_none()) {
+                self.say(&format!("The server names a theme that is not known: {unknown:.40}."));
+            }
+        }
         let now = self.trouble.as_ref().filter(|_| self.trouble != before.0);
         let mods = self.mods.trouble.as_ref().filter(|_| self.mods.trouble != before.1);
         for why in now.map(|(_, why)| why).into_iter().chain(mods) {
@@ -1169,6 +1204,12 @@ impl Launcher {
                 self.save();
                 self.paint();
             }
+            Message::Unfocused => self.unfocused = true,
+            Message::Theme(pick) => {
+                self.settings.theme = pick;
+                self.save();
+                self.paint();
+            }
             Message::Text(text) => {
                 self.settings.text = text;
                 self.save();
@@ -1219,6 +1260,7 @@ impl Launcher {
                 return self.look(Duration::from_secs(9 * 60) + spread);
             }
             Message::Focused => {
+                self.unfocused = false;
                 self.see_windows();
                 return self.look(STALE);
             }
@@ -1616,6 +1658,7 @@ pub mod tests {
             "game": "example.org:1", "build": "X", "sign_up": "https://example.org/join"}"#;
         let mut launcher = Launcher::new(own.to_owned());
         launcher.settings.shade = Shade::Dark;
+        launcher.settings.theme = Pick::Never;
         launcher.paint();
         launcher.server = Some(format!("https://test-app-{}.invalid", std::process::id()));
         launcher.info = Some(serde_json::from_str(info).unwrap());
@@ -1826,6 +1869,50 @@ pub mod tests {
         assert_eq!(launcher.folder(), to);
         assert_eq!(Settings::load(own.path()).folder, Some(to));
         assert!(!from.exists() && launcher.trouble.is_none());
+    }
+
+    #[test]
+    fn it_dresses_for_the_season() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        signed_in(&mut launcher, "anna");
+        let plain = launcher.theme.clone();
+        launcher.settings_open = true;
+        press(&mut launcher, "Snowfest", "season-settings");
+        assert_eq!(Settings::load(own.path()).theme, Pick::One(&seasons::ALL[13]));
+        assert!(launcher.theme != plain && !launcher.moves(), "Settings lie over it");
+        press(&mut launcher, "Automatic", "season-snowfest-settings");
+        let mut info = launcher.info.clone().unwrap();
+        for (theme, shown) in [("shadowseve", "shadowseve"), ("lunar", "lunar"), ("other", "")] {
+            info.theme = Some(theme.into());
+            let _ = launcher.update(Message::Looked(
+                launcher.server.clone().unwrap(),
+                Ok(Box::new(info.clone())),
+                Ok(None),
+            ));
+            let year = seasons::of_the_year(chrono::Utc::now()).key;
+            let shown = if shown.is_empty() { year } else { shown };
+            assert_eq!(launcher.season.map(|season| season.key), Some(shown));
+        }
+        launcher.settings_open = false;
+        launcher.still = false;
+        assert!(launcher.moves());
+        let _ = launcher.update(Message::Unfocused);
+        assert!(!launcher.moves());
+        launcher.unfocused = false;
+        launcher.games.push(play::Game::running("anna"));
+        assert!(!launcher.moves());
+        launcher.games.clear();
+        let size = Size::new(1000.0, 640.0);
+        for season in &seasons::ALL {
+            for (shade, name) in [(Shade::Dark, "dark"), (Shade::Light, "light")] {
+                let _ = launcher.update(Message::Shade(shade));
+                let _ = launcher.update(Message::Theme(Pick::One(season)));
+                let theme = launcher.theme.clone();
+                let name = format!("season-{}-{name}", season.key);
+                keys::tests::Window::new(view::view(&launcher), size).save(&theme, &name);
+            }
+        }
     }
 
     #[test]

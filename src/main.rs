@@ -15,6 +15,8 @@ mod moving;
 mod one;
 mod pc;
 mod play;
+mod scene;
+mod seasons;
 mod server;
 mod settings;
 mod uninstall;

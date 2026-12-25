@@ -313,7 +313,7 @@ pub mod tests {
     use iced::futures::executor::block_on;
     use iced::widget::{Column, button, column, container, scrollable, space, stack, text};
     use iced_test::core::renderer::Headless;
-    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    use iced_test::runtime::user_interface::{Cache, State, UserInterface};
 
     use super::*;
 
@@ -322,6 +322,7 @@ pub mod tests {
         ui: UserInterface<'a, Message, Theme, Renderer>,
         renderer: Renderer,
         size: Size,
+        next: bool,
         pub messages: Vec<Message>,
     }
 
@@ -330,7 +331,7 @@ pub mod tests {
             let renderer = <Renderer as Headless>::new(look::FONT, Pixels(16.0), None);
             let mut renderer = block_on(renderer).unwrap();
             let ui = UserInterface::build(content, size, Cache::default(), &mut renderer);
-            Self { ui, renderer, size, messages: Vec::new() }
+            Self { ui, renderer, size, next: false, messages: Vec::new() }
         }
 
         fn operate(&mut self, operation: impl Operation + 'static) {
@@ -397,18 +398,27 @@ pub mod tests {
             let now =
                 Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()));
             let cursor = mouse::Cursor::Unavailable;
-            let _ = self.ui.update(
+            let (state, _) = self.ui.update(
                 &[now],
                 cursor,
                 &mut self.renderer,
                 &mut clipboard::Null,
                 &mut self.messages,
             );
+            self.next = matches!(
+                state,
+                State::Updated { redraw_request: iced::window::RedrawRequest::At(_), .. }
+            );
             let ink = iced::theme::Base::base(theme);
             let style = renderer::Style { text_color: ink.text_color };
             self.ui.draw(&mut self.renderer, theme, &style, cursor);
             let size = Size::new(self.size.width as u32, self.size.height as u32);
             self.renderer.screenshot(size, 1.0, ink.background_color)
+        }
+
+        /// Whether the last picture asked for another one after it.
+        pub fn next_frame(&self) -> bool {
+            self.next
         }
 
         /// Draws the window to `name` in the folder that `TRV_PICTURES` names.

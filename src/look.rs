@@ -6,8 +6,20 @@ use iced::theme::palette::{Extended, Pair};
 use iced::widget::{button, checkbox, container, progress_bar, scrollable, text, text_input};
 use iced::{Background, Border, Color, Font, Shadow, Theme, theme::Palette};
 
-const fn hex(rgb: u32) -> Color {
+pub const fn hex(rgb: u32) -> Color {
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+/// `a`, and `b` for the `part` of it from 0 to 1.
+pub fn mix(a: Color, b: Color, part: f32) -> Color {
+    let one = |a: f32, b: f32| a + (b - a) * part;
+    Color { r: one(a.r, b.r), g: one(a.g, b.g), b: one(a.b, b.b), a: a.a }
+}
+
+/// How well one colour is seen on the other, from 1 to 21.
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (a.relative_luminance() + 0.05, b.relative_luminance() + 0.05);
+    a.max(b) / a.min(b)
 }
 
 /// The colours of a look, by what they are for.
@@ -367,7 +379,7 @@ pub fn size(bytes: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -375,11 +387,6 @@ mod tests {
         for colours in [DARK, LIGHT] {
             assert_eq!(of(&theme(&colours)), colours);
         }
-    }
-
-    fn contrast(a: Color, b: Color) -> f32 {
-        let (a, b) = (a.relative_luminance() + 0.05, b.relative_luminance() + 0.05);
-        a.max(b) / a.min(b)
     }
 
     /// Every colour of words on every colour that they stand on.

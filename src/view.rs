@@ -14,6 +14,8 @@ use crate::files;
 use crate::keys::{self, reach};
 use crate::look::{self, strong, words};
 use crate::mods_view::{self, TABS};
+use crate::scene::scene;
+use crate::seasons::{self, Pick};
 use crate::settings::{Shade, TextSize};
 
 pub type Part<'a> = Element<'a, Message>;
@@ -58,11 +60,18 @@ fn banner(app: &Launcher) -> Part<'_> {
                 .content_fit(ContentFit::Cover)
                 .width(Length::Fill)
                 .height(Length::Fill);
-            picture.into()
+            let falls = app.season.filter(|season| season.falls.is_some());
+            let falls = falls.map(|season| scene(season, false, app.light, app.moves()));
+            stack![picture].push(falls).into()
         }
         None => {
             let name = app.info.as_ref().map_or("LibreTRV", |info| &info.name);
-            center(strong(name, 44.0)).style(look::filled(look::BOARD)).into()
+            let scene = app.season.map(|season| scene(season, true, app.light, app.moves()));
+            let board = container(space()).width(Length::Fill).height(Length::Fill);
+            stack![board.style(look::filled(look::BOARD))]
+                .push(scene)
+                .push(center(strong(name, 44.0)))
+                .into()
         }
     };
     match app.info.as_ref().and_then(|info| info.banner_link.clone()) {
@@ -396,6 +405,9 @@ fn settings(app: &Launcher) -> Part<'_> {
     .push(trouble(app, Place::Files))
     .push(choice("Colours", app.settings.shade, &shades, Message::Shade))
     .push(choice("Text size", app.settings.text, &sizes, Message::Text));
+    let mut themes = vec![("Automatic", Pick::Automatic), ("None", Pick::Never)];
+    themes.extend(seasons::ALL.iter().map(|season| (season.label, Pick::One(season))));
+    parts = parts.push(choice("Theme", app.settings.theme, &themes, Message::Theme));
     if let Some(server) = &app.server {
         parts = parts.push(column![caption("Server"), words(server.as_str(), 15.0, look::INK)]);
         if app.settings.server == app.server {
@@ -407,25 +419,27 @@ fn settings(app: &Launcher) -> Part<'_> {
     } else {
         "Version, folder and last errors, without your login names, for a help request."
     };
-    let copy = plain("Copy details", Some(Message::CopyDetails));
-    let said = words(said, 13.0, look::INK_2).width(Length::Fill);
-    parts = parts.push(row![copy, said].spacing(14).align_y(Alignment::Center));
     let foot = row![
-        words(format!("Version {VERSION}"), 13.0, look::INK_2),
-        space::horizontal(),
+        plain("Copy details", Some(Message::CopyDetails)),
+        caption(said).width(Length::Fill),
         plain("Close", Some(Message::CloseSettings)),
     ];
     // Room for the ring around the first and the last of them.
     let parts = parts.spacing(14).padding(iced::Padding::from([5, 5]).right(18));
     let card = column![
-        strong("Settings", 20.0),
+        row![
+            strong("Settings", 20.0),
+            space::horizontal(),
+            words(format!("Version {VERSION}"), 13.0, look::INK_2),
+        ]
+        .align_y(Alignment::Center),
         scrollable(parts).style(look::scroll).width(Length::Fill).height(Length::Fill),
-        foot.align_y(Alignment::Center),
+        foot.spacing(14).align_y(Alignment::Center),
     ];
     let card = container(card.spacing(12))
         .id(keys::OVER)
         .padding(24)
-        .width(Length::Fixed(560.0))
+        .width(Length::Fixed(620.0))
         .height(Length::Fill)
         .max_height(600)
         .style(look::dialog);

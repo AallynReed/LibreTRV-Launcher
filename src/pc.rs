@@ -34,6 +34,19 @@ pub fn is_light() -> bool {
     light.is_ok_and(|light| light == 1)
 }
 
+/// Whether "Animation effects" is off in Windows' settings.
+pub fn reduces_motion() -> bool {
+    let mask = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Control Panel\Desktop")
+        .and_then(|key| key.get_raw_value("UserPreferencesMask"));
+    mask.is_ok_and(|mask| !animates(&mask.bytes))
+}
+
+/// Bit 33 of the mask is `SPI_GETCLIENTAREAANIMATION`.
+fn animates(mask: &[u8]) -> bool {
+    mask.get(4).is_none_or(|byte| byte & 0b10 != 0)
+}
+
 /// The parts of the screens that windows may use, the first screen's first.
 pub fn screens() -> Result<Vec<Rectangle>, String> {
     let said = powershell(
@@ -91,6 +104,8 @@ mod tests {
     #[test]
     fn windows_answers() {
         assert!(screens().unwrap().iter().all(|screen| screen.width > 100.0));
+        assert!(animates(&[158, 30, 7, 128, 18, 0, 0, 0]));
+        assert!(!animates(&[158, 30, 7, 128, 16, 0, 0, 0]));
         assert!(powershell("exit 3", &[]).is_err());
         assert_eq!(powershell("$env:TRV_A", &[("TRV_A", "x y".as_ref())]).unwrap().trim(), "x y");
     }

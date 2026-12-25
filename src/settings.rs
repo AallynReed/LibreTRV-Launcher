@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::seasons::Pick;
 use crate::{files, server};
 
 /// The file beside the launcher that holds the server's address, handed out with it.
@@ -16,6 +17,7 @@ pub const SERVER_FILE: &str = "server.txt";
 pub struct Settings {
     pub shade: Shade,
     pub text: TextSize,
+    pub theme: Pick,
     /// Where the window was.
     pub place: Option<Place>,
     /// The address typed at the first start, when there is no server file.
@@ -100,6 +102,7 @@ impl Default for Settings {
         Self {
             shade: Shade::default(),
             text: TextSize::default(),
+            theme: Pick::default(),
             place: None,
             server: None,
             folder: None,
@@ -274,6 +277,7 @@ mod tests {
         assert_eq!(kept.shown("https://other.example.org", "someone"), None);
         kept.shade = Shade::Light;
         kept.text = TextSize::Larger;
+        kept.theme = Pick::Never;
         kept.place = Some(Place { at: Some((-20.5, 7.0)), size: (900.0, 600.0), maximized: false });
         kept.save(dir.path()).unwrap();
         assert!(Settings::load(dir.path()) == kept);

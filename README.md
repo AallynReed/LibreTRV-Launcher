@@ -20,6 +20,7 @@ Get `LibreTRV-Launcher.exe` from the [releases](https://github.com/AallynReed/Li
 - It asks for the code of an account with two-factor sign-in.
 - An account can have mods of its own, or play with the shared ones.
 - Mod files of your own (`.tmod`, `.zip`, and `.tpack` modpacks) can be added, and each goes to the accounts you pick.
+- It dresses for the season or the event that the server names, with what falls over the banner standing still while a game runs, while another window is in front, and when Windows shows no animations. Settings has every theme, and none.
 - Settings has dark and light colours, or those of Windows, and three text sizes. The window opens where it was and as large as it was.
 - Tab and Shift+Tab go through everything that can be pressed, and Enter or the space bar presses it.
 - Only one launcher runs at a time: starting it again shows the one that is open.
@@ -40,7 +41,7 @@ Every address has to be `https://`, except on your own PC.
 
 | Request | Answer |
 |---|---|
-| `GET <server>/launcher.json` | The server's name, its login and game addresses, its game build, and where the files, banner and notice are. The banner is a picture, or a JSON list of up to 10 picture addresses that take turns |
+| `GET <server>/launcher.json` | The server's name, its login and game addresses, its game build, and where the files, banner and notice are. The banner is a picture, or a JSON list of up to 10 picture addresses that take turns. An optional `theme` is one of `winter`, `spring`, `summer`, `autumn`, `renewus`, `lunar`, `hearts`, `qubeslick`, `bunfest`, `splendid`, `sunfest`, `shadowseve`, `turkeytopia` and `snowfest`; without it the launcher takes the season of the year |
 | `POST <login>/launcher/signin` | The game's ticket for a login name and password, and a token when the sign-in is kept |
 | `POST <login>/launcher/resume` | A new ticket for that token |
 | `POST <login>/launcher/signout` | Forgets the token |
