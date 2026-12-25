@@ -8,7 +8,6 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, ContentFit, Element, Length, mouse};
 
-use crate::VERSION;
 use crate::app::{Files, Launcher, Message, Move, Place};
 use crate::files;
 use crate::keys::{self, reach};
@@ -17,6 +16,7 @@ use crate::mods_view::{self, TABS};
 use crate::scene::scene;
 use crate::seasons::{self, Pick};
 use crate::settings::{Shade, TextSize};
+use crate::{VERSION, shots};
 
 pub type Part<'a> = Element<'a, Message>;
 
@@ -24,6 +24,10 @@ pub type Part<'a> = Element<'a, Message>;
 const BELOW: f32 = 276.0;
 
 pub fn view(app: &Launcher) -> Part<'_> {
+    if app.shots.open {
+        let page = column![mods_view::tabs(app), shots::view(app)];
+        return container(page).width(Length::Fill).height(Length::Fill).into();
+    }
     if app.mods_open {
         let mods = container(mods_view::view(app)).height(Length::Fill).width(Length::Fill);
         return column![mods_view::tabs(app), mods].into();

@@ -22,6 +22,7 @@ use crate::play::{self, Game, Refused, SignedIn};
 use crate::seasons::{self, Pick, Season};
 use crate::server::{self, ServerInfo};
 use crate::settings::{self, Settings, Shade, TextSize};
+use crate::shots::{self, Shots};
 use crate::{VERSION, apart, kept, keys, look, moving, one, pc, update, view};
 
 /// A sign-in is good for 12 hours on the server; the launcher asks again a little before.
@@ -106,6 +107,8 @@ pub enum Message {
     Main,
     OpenSettings,
     ShowMods(bool),
+    ShowShots,
+    Shots(shots::Message),
     /// Shows the mods of an account, or the shared ones.
     ModsOf(Option<String>),
     /// Asks for mod files to add.
@@ -267,6 +270,7 @@ pub struct Launcher {
     pub copied: bool,
     pub moving: Option<Move>,
     pub mods_open: bool,
+    pub shots: Shots,
     pub mods: Mods,
     /// The account whose mods the Mods tab shows; none for the shared ones.
     pub mods_of: Option<String>,
@@ -346,6 +350,7 @@ impl Launcher {
             copied: false,
             moving: None,
             mods_open: false,
+            shots: Shots::default(),
             mods: Mods::new(),
             mods_of: None,
             assign: None,
@@ -468,6 +473,7 @@ impl Launcher {
         let (files, others): (Vec<_>, Vec<_>) =
             files.into_iter().partition(|file| file.is_file() && fits(file));
         self.mods_open = true;
+        self.shots.open = false;
         self.mods.trouble = (!others.is_empty()).then(|| {
             "Only .tmod, .zip and .tpack files are taken; the others are left out.".into()
         });
@@ -969,7 +975,7 @@ impl Launcher {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        let before = (self.trouble.clone(), self.mods.trouble.clone());
+        let before = (self.trouble.clone(), self.mods.trouble.clone(), self.shots.trouble.clone());
         let theme = self.info.as_ref().and_then(|info| info.theme.clone());
         let task = self.act(message);
         let named = self.info.as_ref().and_then(|info| info.theme.clone());
@@ -981,7 +987,8 @@ impl Launcher {
         }
         let now = self.trouble.as_ref().filter(|_| self.trouble != before.0);
         let mods = self.mods.trouble.as_ref().filter(|_| self.mods.trouble != before.1);
-        for why in now.map(|(_, why)| why).into_iter().chain(mods) {
+        let shots = self.shots.trouble.as_ref().filter(|_| self.shots.trouble != before.2);
+        for why in now.map(|(_, why)| why).into_iter().chain(mods).chain(shots) {
             self.log.error(why, &self.login_names());
         }
         task
@@ -1103,8 +1110,14 @@ impl Launcher {
                 return operation::focus("name");
             }
             Message::Main => return self.main(),
+            Message::ShowShots => {
+                self.mods_open = false;
+                return self.shots.show();
+            }
+            Message::Shots(message) => return self.shots.update(message),
             Message::ShowMods(show) => {
                 self.mods_open = show;
+                self.shots.open = false;
                 if show {
                     return self.open_mods();
                 }
@@ -1599,6 +1612,7 @@ impl Launcher {
             Named::Enter
                 if !self.settings_open
                     && !self.mods_open
+                    && !self.shots.open
                     && !matches!(self.files, Files::Fetching | Files::Moving) =>
             {
                 return self.main();
@@ -1916,6 +1930,22 @@ pub mod tests {
     }
 
     #[test]
+    fn screenshots_have_a_tab() {
+        let own = tempfile::tempdir().unwrap();
+        let mut launcher = ready(own.path());
+        signed_in(&mut launcher, "anna");
+        let folder = own.path().join("shots");
+        std::fs::create_dir(&folder).unwrap();
+        shots::tests::fill(&folder, 7);
+        launcher.shots = shots::tests::at(&folder);
+        press(&mut launcher, "Screenshots", "shots-before");
+        assert!(launcher.shots.open && !launcher.mods_open);
+        launcher.shots.load();
+        press(&mut launcher, "Play", "shots");
+        assert!(!launcher.shots.open);
+    }
+
+    #[test]
     fn the_window_comes_back_as_it_was() {
         let own = tempfile::tempdir().unwrap();
         for text in [TextSize::Normal, TextSize::Large, TextSize::Larger] {
@@ -1953,12 +1983,12 @@ pub mod tests {
             let size = Size::new(1000.0, 640.0);
             keys::tests::Window::new(view::view(launcher), size).stops(over)
         };
-        // Two tabs, two fields, the tick, "Create an account" and Settings.
-        assert_eq!(stops(&launcher, false), 7);
+        // Three tabs, two fields, the tick, "Create an account" and Settings.
+        assert_eq!(stops(&launcher, false), 8);
         signed_in(&mut launcher, "anna");
         signed_in(&mut launcher, "bert");
-        // Two tabs, three for each account, "Add an account", Play and Settings.
-        assert_eq!(stops(&launcher, false), 11);
+        // Three tabs, three for each account, "Add an account", Play and Settings.
+        assert_eq!(stops(&launcher, false), 12);
         launcher.settings_open = true;
         let size = Size::new(1000.0, 640.0);
         let theme = launcher.theme.clone();

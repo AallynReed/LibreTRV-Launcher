@@ -262,7 +262,7 @@ fn middle(said: &str) -> Part<'_> {
     center(words(said, 16.0, look::INK_2)).into()
 }
 
-/// The tabs over the window: the game and its mods.
+/// The tabs over the window: the game, its mods and its screenshots.
 pub fn tabs(app: &Launcher) -> Part<'_> {
     let count = app.mods.newer.len();
     let mods = tab("Mods", app.mods_open, Message::ShowMods(true));
@@ -270,21 +270,21 @@ pub fn tabs(app: &Launcher) -> Part<'_> {
         let updates = if count == 1 { "update" } else { "updates" };
         words(format!("{count} {updates}"), 13.0, look::MARK)
     });
-    let tabs = row![tab("Play", !app.mods_open, Message::ShowMods(false)), mods];
+    let play = !app.mods_open && !app.shots.open;
+    let shots = tab("Screenshots", app.shots.open, Message::ShowShots);
+    let tabs = row![tab("Play", play, Message::ShowMods(false)), mods].push(news).push(shots);
     let newer = app.newer.as_ref().map(|version| {
         let said = words(format!("Launcher {version} is out."), 14.0, look::INK);
         row![said, link("Update it now", Message::UpdateLauncher)]
             .spacing(12)
             .align_y(Alignment::Center)
     });
-    container(
-        tabs.push(news).push(space::horizontal()).push(newer).spacing(6).align_y(Alignment::Center),
-    )
-    .padding([6, 28])
-    .width(Length::Fill)
-    .height(Length::Fixed(TABS))
-    .style(look::filled(look::PANEL))
-    .into()
+    container(tabs.push(space::horizontal()).push(newer).spacing(6).align_y(Alignment::Center))
+        .padding([6, 28])
+        .width(Length::Fill)
+        .height(Length::Fixed(TABS))
+        .style(look::filled(look::PANEL))
+        .into()
 }
 
 /// The height of the tabs.
