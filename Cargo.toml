@@ -1,6 +1,6 @@
 [package]
 name = "libretrv-launcher"
-version = "2026.12.9-alpha"
+version = "2026.12.10-alpha"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/AallynReed/LibreTRV-Launcher"
