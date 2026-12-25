@@ -23,8 +23,15 @@ fn main() -> iced::Result {
         return Ok(());
     }
     let wait = std::time::Duration::from_secs(if update::just_updated() { 15 } else { 0 });
-    let Some(_alone) = one::claim(&settings::own_folder(), wait) else {
-        return Ok(());
+    let _alone = match one::claim(&settings::own_folder(), wait) {
+        Ok(Some(alone)) => alone,
+        Ok(None) => return Ok(()),
+        Err(why) => {
+            let told =
+                rfd::MessageDialog::new().set_title("LibreTRV Launcher").set_description(why);
+            told.set_level(rfd::MessageLevel::Error).show();
+            return Ok(());
+        }
     };
     app::run()
 }

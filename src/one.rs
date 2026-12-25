@@ -13,12 +13,14 @@ const LOCK: &str = "launcher.lock";
 /// The file that asks the running launcher to show itself.
 const SHOW: &str = "show";
 
-/// The right to run, kept as long as the file is open. None when another launcher has it, which is
+/// The right to run, kept as long as the file is open; why not, when the file cannot be made. None when another launcher has it, which is
 /// then asked to show itself. After an update the old one gets `wait` to end.
-pub fn claim(own: &Path, wait: Duration) -> Option<File> {
+pub fn claim(own: &Path, wait: Duration) -> Result<Option<File>, String> {
     let since = Instant::now();
     let _ = fs::create_dir_all(own);
-    let lock = File::create(own.join(LOCK)).ok()?;
+    let lock = File::create(own.join(LOCK)).map_err(|error| {
+        format!("The launcher cannot start, because it cannot write to {}: {error}.", own.display())
+    })?;
     loop {
         match lock.try_lock() {
             Err(TryLockError::WouldBlock) if since.elapsed() < wait => {
@@ -26,11 +28,11 @@ pub fn claim(own: &Path, wait: Duration) -> Option<File> {
             }
             Err(TryLockError::WouldBlock) => {
                 let _ = fs::write(own.join(SHOW), "");
-                return None;
+                return Ok(None);
             }
             _ => {
                 let _ = fs::remove_file(own.join(SHOW));
-                return Some(lock);
+                return Ok(Some(lock));
             }
         }
     }
@@ -59,11 +61,14 @@ mod tests {
     #[test]
     fn the_second_launcher_calls_the_first() {
         let own = tempfile::tempdir().unwrap();
-        let first = claim(own.path(), Duration::ZERO).unwrap();
-        assert!(claim(own.path(), Duration::ZERO).is_none());
+        let claim = |own: &Path| claim(own, Duration::ZERO);
+        let first = claim(own.path()).unwrap().unwrap();
+        assert!(claim(own.path()).unwrap().is_none());
         assert!(own.path().join(SHOW).exists());
         drop(first);
-        assert!(claim(own.path(), Duration::ZERO).is_some());
+        assert!(claim(own.path()).unwrap().is_some());
         assert!(!own.path().join(SHOW).exists());
+        fs::write(own.path().join("file"), "").unwrap();
+        assert!(claim(&own.path().join("file")).is_err());
     }
 }
