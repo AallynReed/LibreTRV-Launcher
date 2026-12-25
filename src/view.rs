@@ -199,7 +199,7 @@ fn sign_in(app: &Launcher) -> Part<'_> {
     let name = field("name", &app.name, Message::NameTyped);
     let password = field("password", &app.password, Message::PasswordTyped);
     let form: Column<Message> = column![
-        column![words("Login name", 13.0, look::INK_2), name].spacing(3),
+        column![words("Login name (not your In-Game Name)", 13.0, look::INK_2), name].spacing(3),
         column![words("Password", 13.0, look::INK_2), password].spacing(3),
     ];
     match trouble(app, Place::SignIn) {

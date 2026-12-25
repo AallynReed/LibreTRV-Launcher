@@ -1968,7 +1968,7 @@ dependencies = [
 
 [[package]]
 name = "libretrv-launcher"
-version = "2026.12.6-alpha"
+version = "2026.12.7-alpha"
 dependencies = [
  "btt-core",
  "iced",
